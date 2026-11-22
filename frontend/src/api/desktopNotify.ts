@@ -22,12 +22,14 @@
  * "Group notifications by conversation" setting off brings back the old
  * behaviour exactly.
  *
- * READ ON ANOTHER DEVICE (api/readElsewhere.ts). Seeing a conversation here
- * also tells the account's other devices, and when another device sees one,
- * `takeAwayReadElsewhere` takes this one's notification for it away: the
- * desktop toast by its key, the page's notification and the push worker's by
- * their tag, Android's by its key (one per server there, so a channel's goes
- * only with its whole server).
+ * READ ON ANOTHER DEVICE (api/readElsewhere.ts). When another device of the
+ * account marks a conversation read (api/conversationReads.ts, the rule its
+ * own read marks follow), `takeAwayReadElsewhere` takes this one's
+ * notification for it away: the desktop toast by its key, the page's
+ * notification and the push worker's by their tag, Android's by its key (one
+ * per server there, so a channel's goes only with its whole server). Seeing a
+ * conversation here (`seeConversation`) takes away only this device's own:
+ * what the other devices hear is this device's read mark, not this.
  */
 import { loadSettings, saveSettings } from '../components/settingsStore';
 import { appIsForeground, isMobile, isTauri } from './platform';
@@ -44,7 +46,7 @@ import {
     NotifyGroups, TASKS_DUE_KEY, channelGroupKey, dmGroupKey, navForGroupKey, type GroupMessage, type GroupStep,
 } from './notifyGroups';
 import { type WorkerRead, closeWorkerNotifications, closeWorkerNotificationsFor, pageToldAwayForPush } from './webPushLocal';
-import { type ConversationRead, noteConversationActivity, reportConversationSeen } from './readElsewhere';
+import { type ConversationRead, noteConversationActivity } from './readElsewhere';
 
 export type NotifyDecision =
     /** `quiet`: it only updated its conversation's notification where it
@@ -229,8 +231,9 @@ export function seeConversation(key: string): void {
     // one that stands for this channel alone).
     const worker = workerReadFor(key);
     if (worker && pageHasPushWorker()) void closeWorkerNotificationsFor(worker);
-    // And the account's other devices take theirs away (api/readElsewhere.ts).
-    reportConversationSeen(key);
+    // Nothing is said to the account's other devices here: they hear of a
+    // conversation when this device marks it read (api/conversationReads.ts),
+    // by the rule that mark follows, not because it is on screen.
 }
 
 /** This page's own notification of the conversation, and its count. Says
@@ -725,8 +728,9 @@ export function notifyNewMessage(opts: {
     onlyIfGrouped?: boolean;
 }): NotifyDecision {
     // Something arrived in this conversation: another device of the account
-    // may show it now, so the next time it is in front of the person here is
-    // news to them (api/readElsewhere.ts). Whatever this device decides.
+    // may show it now, so the next read of it here is news to them, and a
+    // read from before it does not cover it (api/readElsewhere.ts). Whatever
+    // this device decides.
     if (opts.group && !opts.isOwn) noteConversationActivity(opts.group.key);
     const mobileNative = isMobile() && mobileAppAvailable();
     const settings = loadSettings();

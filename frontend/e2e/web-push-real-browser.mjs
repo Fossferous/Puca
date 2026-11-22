@@ -34,7 +34,15 @@
 //  - a sign-out closes what the worker showed (api/webPushLocal.ts
 //    closeWorkerNotifications, the real module), from Púca's page and from
 //    Púca Notes' page, which another worker controls (CONTROL: that worker
-//    holds none of them).
+//    holds none of them);
+//  - read on another device (6c, src/read_elsewhere.rs): the wake's `read`
+//    (what the account's other devices marked read since) closes what the
+//    worker showed BEFORE it shows anything new, a server's only once every
+//    channel it stands for is read, adding up across wakes and the page's
+//    own closer in the shared IndexedDB record; one the server named only
+//    because the push had to show something goes at the next wake (CONTROLS:
+//    an unread channel's stays, a read of something nothing showed closes
+//    nothing).
 //
 // THE PAGE'S HALF (api/webPushAway.ts, the backgrounded phone): the real
 // module, bundled, in a page this worker controls, on a REAL WebSocket to a
@@ -436,12 +444,14 @@ for (const [who, p] of [['Púca’s page', page], ['Púca Notes’ page', notesP
 
 // 6c. Read on another device (src/read_elsewhere.rs). A read is never pushed
 // (a push must show a notification), so the worker hears of one at its next
-// wake: the answer's `read` names what the account had in front of it on
-// another device since, and the REAL worker closes those notifications BEFORE
+// wake: the answer's `read` names what the account's other devices marked
+// read since (api/conversationReads.ts: the rule their own read marks follow),
+// and the REAL worker closes those notifications BEFORE
 // it shows what is new; a server's (one per server) only if every channel it
 // stands for was read, which it now records in the notification's data. Then
 // the page's own closer (api/webPushLocal.ts closeWorkerNotificationsFor, what
-// a ConversationRead frame or a sighting runs when the page is up) closes the
+// a ConversationRead frame, or this page having the conversation on screen,
+// runs when the page is up) closes the
 // rest by tag through Chromium's real getNotifications. A server's read one
 // channel at a time adds up, at the worker's wake and on the page, in the
 // record both keep in the real IndexedDB (two reads at once included), and one

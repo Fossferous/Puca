@@ -219,7 +219,10 @@ import {
     clearAllConversationNotifications, endConversationBursts, groupChannelIdsOf, notifyNewMessage, seeConversation,
     takeAwayReadElsewhere,
 } from '../api/desktopNotify';
-import { setConversationsOnScreen, startReadElsewhere } from '../api/readElsewhere';
+import { startReadElsewhere } from '../api/readElsewhere';
+import {
+    type ConversationReader, type OpenConversation, messageListSeenFrom, startConversationReader,
+} from '../api/conversationReads';
 import { channelGroupKey, channelWhere, dmGroupKey, joinGroupKey } from '../api/notifyGroups';
 import { startTaskReminders } from '../api/taskReminders';
 import { requestTasksTab } from '../api/tasksViewIntent';
@@ -780,6 +783,13 @@ export function Chat({ onLogout }: ChatProps) {
     // that must notice a switch happening across their awaits.
     const currentChannelIdRef = useRef<number | null>(null);
     const currentDmIdRef = useRef<string | null>(null);
+    /** The open conversation as its notification key names it (set with the two
+     *  above, on every switch): what a read mark here is for. */
+    const openConversationRef = useRef<OpenConversation | null>(null);
+    /** When this device has read the open conversation (api/conversationReads.ts):
+     *  the one rule its read mark, its badge and what the account's other devices
+     *  are told all follow. Started with the session (below). */
+    const readerRef = useRef<ConversationReader | null>(null);
     /** Goes up each time the conversation on screen changes, which replaces the
      *  message list and any bubble in it. */
     const conversationVisitRef = useRef(0);
@@ -858,8 +868,13 @@ export function Chat({ onLogout }: ChatProps) {
         // re-render this whole component and visibly stutter the list.
         if (atBottom === atBottomRef.current) return;
         atBottomRef.current = atBottom;
-        if (atBottom) { setShowJumpLatest(false); setMissedCount(0); }
-        else setShowJumpLatest(true);
+        if (atBottom) {
+            setShowJumpLatest(false);
+            setMissedCount(0);
+            // Scrolled down to what arrived while they read further up: read
+            // now, if that was somebody (api/conversationReads.ts).
+            readerRef.current?.retry();
+        } else setShowJumpLatest(true);
     }, [pinning]);
 
     // Get current user from JWT
@@ -889,9 +904,10 @@ export function Chat({ onLogout }: ChatProps) {
         return startWebPushAwayReporter();
     }, [currentUserId]);
     // Read on another device (api/readElsewhere.ts): another device of this
-    // account had a conversation in front of its person, so this one's
-    // notification for it goes, and the unread counts are asked again once
-    // that device's own read has reached the server.
+    // account marked a conversation read (by the rule this one's reader
+    // follows, api/conversationReads.ts), so this one's notification for it
+    // goes, and the unread counts are asked again once that device's own read
+    // mark has reached the server.
     const unreadSettleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const currentServerIdForReadsRef = useRef<string | null>(null);
     useEffect(() => { currentServerIdForReadsRef.current = currentServer?.id ?? null; }, [currentServer?.id]);
@@ -907,8 +923,8 @@ export function Chat({ onLogout }: ChatProps) {
                 if (read.serverId === currentServerIdForReadsRef.current) setUnreadCounts(new Map());
                 return;
             }
-            // Seen there: whether its read cursor moved (it does not for a
-            // reader scrolled up) is the server's to say, a moment later.
+            // Read there: its read cursor moved with it, a request that may
+            // land after this frame, so the counts are asked a moment later.
             if (unreadSettleRef.current !== null) clearTimeout(unreadSettleRef.current);
             unreadSettleRef.current = setTimeout(() => {
                 unreadSettleRef.current = null;
@@ -1457,14 +1473,34 @@ export function Chat({ onLogout }: ChatProps) {
     /** A role's colour for a name in the chat: it may be written on a mode's picture. */
     const nameColour = (colour: string | null | undefined) =>
         (colour && modeLook && !currentDM ? pictureRoleColour(colour, modeLook.limit) : colour) || undefined;
+    // Forward state — the decrypted content being forwarded (null = closed).
+    // Content is all a forward needs: it's re-encrypted by the target's own
+    // send path, and attachment markdown carries its own key.
+    const [forwardingContent, setForwardingContent] = useState<string | null>(null);
+    // The message being kept in a note (SaveToNoteModal), or null.
+    const [savingToNote, setSavingToNote] = useState<string | null>(null);
     // The message list can be what the shared scroller holds and still not be
     // SEEN: Notes lies over the chat as a view of its own, without touching
     // the scroller, so showingMessageList — which the scroll state follows —
-    // stays true under it. Everything that reads "it arrived on screen, so it
-    // is read" (the open channel's read cursor, the unread poll's zero, a DM
-    // into the open conversation making no sound) asks this instead, or a
-    // message nobody saw would be marked read.
-    const messageListSeen = showingMessageList && !notesOnScreen;
+    // stays true under it; the Friends/Tasks dashboard and Devices take the
+    // chat's place with the channel still open; a phone may be showing another
+    // of its panels; and a dialog may cover it (Settings at 85% black).
+    // Everything that reads "it arrived on screen, so it is read" (the open
+    // conversation's read mark, the unread poll's zero, a DM into the open
+    // conversation making no sound) asks this instead, or a message nobody saw
+    // would be marked read (api/conversationReads.ts, messageListSeenFrom).
+    const dialogOverChat = showSettings || showUserSettings || showSettingsModal || showInviteModal
+        || showJoinModal || showServerModal || showCreateModal || reportTarget !== null || showSupportReport
+        || showWelcomePopup || editingChannel !== null || showChecklist || forwardingContent !== null
+        || savingToNote !== null;
+    const messageListSeen = messageListSeenFrom({
+        showingMessageList,
+        notesOnScreen,
+        friendsPanel: showFriendsPanel,
+        devicesView: RC_ENABLED && showDevicesView,
+        phonePanelElsewhere: isMobile && mobilePanel !== 'chat',
+        dialogOverChat,
+    });
     const messageListSeenRef = useRef(messageListSeen);
     useLayoutEffect(() => {
         messageListSeenRef.current = messageListSeen;
@@ -1866,12 +1902,8 @@ export function Chat({ onLogout }: ChatProps) {
         setAutocomplete(null);
     };
 
-    // Forward state — the decrypted content being forwarded (null = closed).
-    // Content is all a forward needs: it's re-encrypted by the target's own
-    // send path, and attachment markdown carries its own key.
-    const [forwardingContent, setForwardingContent] = useState<string | null>(null);
-    // The message being kept in a note (SaveToNoteModal), or null.
-    const [savingToNote, setSavingToNote] = useState<string | null>(null);
+    // (Forwarding and keeping a message in a note: their state is declared with
+    // messageListSeen above, which their dialogs count as covering the chat.)
 
     // "Add Reaction" from the message context menu: tells that message's
     // <MessageReactions> to open its full picker (custom emojis included),
@@ -2007,41 +2039,38 @@ export function Chat({ onLogout }: ChatProps) {
         refreshServerUnreadSoon();
     }, []);
 
-    // Debounced mark-read for live arrivals into the OPEN channel: a burst of
-    // messages becomes one POST, and the re-check at fire time drops the write
-    // if the user has since switched away or unfocused the window.
-    const readDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const scheduleMarkRead = useCallback((channelId: number) => {
-        if (readDebounceRef.current !== null) clearTimeout(readDebounceRef.current);
-        readDebounceRef.current = setTimeout(() => {
-            readDebounceRef.current = null;
-            if (currentChannelIdRef.current !== channelId) return;
-            if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
-            // The voice/stream/checklist views keep currentChannel pointing at
-            // the last text channel while COVERING it, and Notes lies over it
-            // — messages arriving then were never seen, so they must not be
-            // marked read.
-            if (!messageListSeenRef.current) return;
-            markReadNow(channelId);
-        }, 1500);
-    }, [markReadNow]);
-    useEffect(() => () => {
-        if (readDebounceRef.current !== null) clearTimeout(readDebounceRef.current);
-    }, []);
-
-    // Notes lifted off the SAME channel it covered: what arrived under it is
-    // on screen now, and read as it would be on coming back to the window —
-    // here, and pinned at the bottom. Left for another channel instead, that
-    // one's history load reads it.
-    const channelUnderNotesRef = useRef<number | null>(null);
+    // When the open conversation is READ here (api/conversationReads.ts): its
+    // history loaded, the window back in front, a message sent, a message
+    // arriving (once per burst), or what the person does next after one of
+    // those was refused. Each needs the page shown with the window in front of
+    // its person, the desktop not locked, the message list what the chat shows
+    // (messageListSeen) and at its end, and somebody having used this window
+    // in the last minute. The read mark (a channel's cursor and badge) and what
+    // the account's other devices are told (ConversationSeen) go together, so
+    // neither says "read" where the other would not.
     useEffect(() => {
-        if (notesOnScreen) { channelUnderNotesRef.current = currentChannelIdRef.current; return; }
-        const covered = channelUnderNotesRef.current;
-        channelUnderNotesRef.current = null;
-        if (covered === null || covered !== currentChannelIdRef.current) return;
-        if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
-        if (messageListSeenRef.current && atBottomRef.current) markReadNow(covered);
-    }, [notesOnScreen, markReadNow]);
+        const reader = startConversationReader({
+            open: () => openConversationRef.current,
+            listSeen: () => messageListSeenRef.current,
+            atBottom: () => atBottomRef.current,
+            // A DM keeps no read state here or on the server: the mark is a
+            // channel's alone.
+            markRead: (c) => { if (c.channelId !== null) markReadNow(c.channelId); },
+        });
+        readerRef.current = reader;
+        return () => {
+            reader.stop();
+            if (readerRef.current === reader) readerRef.current = null;
+        };
+    }, [markReadNow]);
+
+    // The list uncovered (Notes lifted, a dialog closed, back from the voice
+    // view, the phone's chat panel back): what arrived under it is on screen
+    // now, and read if a read of it was refused meanwhile. Left for another
+    // conversation instead, that one's history load reads it.
+    useEffect(() => {
+        if (messageListSeen) readerRef.current?.retry();
+    }, [messageListSeen]);
 
     // Rail bubbles: hydrate the cross-server unread totals on mount, on every
     // WS (re)connect (events missed while the socket was down are invisible
@@ -2435,12 +2464,13 @@ export function Chat({ onLogout }: ChatProps) {
                 // Never re-light the badge on the channel the user is
                 // CAUGHT UP on: a poll in flight when a mark-read POST lands
                 // would otherwise overwrite the zero with a stale count. The
-                // suppression matches the mark-read conditions exactly — a
-                // scrolled-up reader or a covered chat keeps a real badge.
-                // Via refs so this effect stays keyed on the server id alone.
+                // suppression is the read rule's (api/conversationReads.ts
+                // caughtUp) — a scrolled-up reader, a covered chat, a hidden
+                // or locked app, or a message that arrived with nobody there
+                // keeps a real badge. Via refs so this effect stays keyed on
+                // the server id alone.
                 const activeId = currentChannelIdRef.current;
-                if (activeId !== null && appIsForeground()
-                    && messageListSeenRef.current && atBottomRef.current) {
+                if (activeId !== null && readerRef.current?.caughtUp()) {
                     countsMap.set(activeId, 0);
                 }
                 setUnreadCounts(countsMap);
@@ -2765,6 +2795,9 @@ export function Chat({ onLogout }: ChatProps) {
                     );
                     return [...filtered, newDMMessage];
                 });
+                // In the open conversation: read a moment after the burst, by
+                // the read rule (api/conversationReads.ts).
+                readerRef.current?.arrived(dmGroupKey(payload.conversation_id));
             }
         };
 
@@ -2797,8 +2830,11 @@ export function Chat({ onLogout }: ChatProps) {
                 console.debug('[Chat] Setting messages:', displayMessages.length);
                 setMessages(displayMessages);
 
-                // Mark channel as read and clear unread count
-                markReadNow(currentChannel!.id);
+                // Read, by the read rule (api/conversationReads.ts): not for a
+                // desktop app that opened in the tray, a window behind another,
+                // a chat under Settings, or nobody there; refused, it is read
+                // when they come back to it.
+                readerRef.current?.read('opened');
             } catch (error) {
                 console.error('Failed to load messages:', error);
             }
@@ -3148,16 +3184,13 @@ export function Chat({ onLogout }: ChatProps) {
                         clip_consent: payload.clip_consent ?? undefined,
                     }];
                 });
-                // The user just read this on screen — advance the read cursor,
-                // or the 30s poll re-lights the badge on the open channel.
-                // Gated on focus + the message list actually being on screen
-                // (not covered by the voice/stream/checklist views, nor by
-                // Notes) + pinned at the bottom, so nothing unseen is ever
-                // marked read.
-                if (document.visibilityState === 'visible' && document.hasFocus()
-                    && messageListSeenRef.current && atBottomRef.current) {
-                    scheduleMarkRead(currentChannel.id);
-                }
+                // On screen as it arrives: advance the read cursor a moment
+                // after the burst, or the 30s poll re-lights the badge on the
+                // open channel. By the read rule (api/conversationReads.ts):
+                // the window in front of somebody, the message list what the
+                // chat shows and pinned at the bottom, checked when it fires,
+                // so nothing unseen is ever marked read.
+                readerRef.current?.arrived(channelGroupKey(currentChannel.server_id ?? '', currentChannel.id));
             }
         };
 
@@ -3612,11 +3645,12 @@ export function Chat({ onLogout }: ChatProps) {
     // latch for "something arrived while you were away". Also cleared on
     // unmount (logout) so a signed-out app never keeps a stale badge.
     //
-    // Coming back to a text channel pinned at the bottom also advances that
-    // channel's read cursor: whatever arrived while away is on screen now.
-    // Scrolled-up readers keep their badge (they haven't seen the tail). The
-    // channel comes via the ref so this effect keeps its one-shot [] deps.
-    // Sees the conversation on screen (the effect below keeps it current).
+    // Coming back to the open conversation, pinned at the bottom, reads it:
+    // whatever arrived while away is on screen now (api/conversationReads.ts,
+    // 'returned'). Scrolled-up readers and a covered chat keep their unread
+    // state. The conversation comes via refs so this effect keeps its one-shot
+    // [] deps. Sees the conversation on screen (the effect below keeps it
+    // current).
     const seeOnScreenRef = useRef<() => void>(() => { });
     useEffect(() => {
         const clear = () => {
@@ -3629,13 +3663,9 @@ export function Chat({ onLogout }: ChatProps) {
             // conversation's next message after you leave again pops.
             seeOnScreenRef.current();
             endConversationBursts();
-            const activeId = currentChannelIdRef.current;
-            // Message list on screen AND pinned at the bottom: what arrived
-            // while away is visible now. A covered chat (voice view, Notes
-            // over it) or a scrolled-up reader keeps their unread state.
-            if (activeId !== null && messageListSeenRef.current && atBottomRef.current) {
-                markReadNow(activeId);
-            }
+            // Message list on screen AND pinned at the bottom: read, and the
+            // account's other devices told.
+            readerRef.current?.read('returned');
         };
         const onVisibility = () => {
             if (document.visibilityState === 'visible' && document.hasFocus()) clear();
@@ -3649,7 +3679,6 @@ export function Chat({ onLogout }: ChatProps) {
             // Signed out: no conversation's notification outlives the session.
             clearAllConversationNotifications();
         };
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- markReadNow is stable; refs carry the live channel
     }, []);
 
     // The conversations on screen, as the notification keys name them
@@ -3670,10 +3699,9 @@ export function Chat({ onLogout }: ChatProps) {
             keysOnScreen.push(channelGroupKey(onScreenChannelServerId, onScreenChannelId));
         }
         if (onScreenServerId && !onScreenDmId && !showFriendsPanel && !showDevicesView) keysOnScreen.push(joinGroupKey(onScreenServerId));
+        // This device's own notifications only: the account's other devices
+        // hear of a conversation when it is READ here (api/conversationReads.ts).
         seeOnScreenRef.current = () => { for (const k of keysOnScreen) seeConversation(k); };
-        // What arrives in these while the window is in front is seen too, and
-        // said to the account's other devices (api/readElsewhere.ts).
-        setConversationsOnScreen(keysOnScreen);
         if (appIsForeground()) seeOnScreenRef.current();
     }, [onScreenDmId, onScreenChannelId, onScreenChannelServerId, onScreenServerId, viewMode, showFriendsPanel, showAllChecklists, notesOnScreen, showDevicesView]);
 
@@ -3707,6 +3735,19 @@ export function Chat({ onLogout }: ChatProps) {
         pinsRequestRef.current++;
         setShowPins(false);
     }, [currentChannel?.id, currentDM?.id, currentCollection?.id]);
+    // What a read mark here is for (api/conversationReads.ts): the DM, or the
+    // channel, by its notification key; a collection is neither. Set with the
+    // refs above, before anything that reads it can run.
+    const openDmIdForReads = currentDM?.id ?? null;
+    const openChannelIdForReads = currentChannel?.id ?? null;
+    const openChannelServerForReads = currentChannel?.server_id ?? null;
+    useLayoutEffect(() => {
+        openConversationRef.current = openDmIdForReads
+            ? { key: dmGroupKey(openDmIdForReads), channelId: null }
+            : openChannelIdForReads !== null
+                ? { key: channelGroupKey(openChannelServerForReads ?? '', openChannelIdForReads), channelId: openChannelIdForReads }
+                : null;
+    }, [openDmIdForReads, openChannelIdForReads, openChannelServerForReads]);
 
     // Sticky auto-scroll. Reacts ONLY to a genuinely new tail message:
     //   length unchanged -> in-place edit / task toggle / optimistic-id swap
@@ -4029,6 +4070,8 @@ export function Chat({ onLogout }: ChatProps) {
                 unsent.wire = wire;
                 unsent.wentAt = Date.now();
                 wsClient.sendDirectMessage(currentDM.other_user_id, wire);
+                // Replying reads it, as in a channel (api/conversationReads.ts).
+                if (openConversationRef.current?.key === dmGroupKey(currentDM.id)) readerRef.current?.read('sent');
             } catch (err) {
                 console.error('Failed to send DM:', err);
                 setDmMessages(prev => prev.filter(m => m.id !== optimisticDMMessage.id));
@@ -4090,10 +4133,11 @@ export function Chat({ onLogout }: ChatProps) {
                 ? prev.filter(m => m.id !== optimisticMessage.id)
                 : prev.map(m => m.id === optimisticMessage.id ? { ...m, id: sent.id } : m));
             if (isTaskMode) setIsTaskMode(false); // Reset task mode after sending
-            // Replying is unambiguous proof of presence: advance the read
-            // cursor so the badge for this channel clears instead of
-            // re-lighting on the next unread poll.
-            markReadNow(currentChannel.id);
+            // Replying is unambiguous proof of presence: read it (the cursor,
+            // so the badge for this channel clears instead of re-lighting on
+            // the next unread poll, and the account's other devices told), if
+            // it is still the one open (api/conversationReads.ts, 'sent').
+            if (openConversationRef.current?.channelId === currentChannel.id) readerRef.current?.read('sent');
         } catch (error) {
             console.error('Failed to save message:', error);
             // A lost RESPONSE is not a rejected write: on a network-level
@@ -4394,7 +4438,12 @@ export function Chat({ onLogout }: ChatProps) {
         getDMMessages(conversation.id)
             .then(msgs => decryptDMMessages(msgs, conversation.other_user_id))
             .then(msgs => {
-                if (openDMFetchRef.current === conversation.id) setDmMessages(msgs);
+                if (openDMFetchRef.current !== conversation.id) return;
+                setDmMessages(msgs);
+                // Read, by the read rule (api/conversationReads.ts), as a
+                // channel's history load is: the account's other devices
+                // take its notification away.
+                readerRef.current?.read('opened');
             })
             .catch(err => console.error('Failed to load DM messages:', err));
     };
@@ -7271,7 +7320,12 @@ export function Chat({ onLogout }: ChatProps) {
                         is shared with the stream/voice/checklist views. */}
                     {showJumpLatest && showingMessageList && (
                         <div className="jump-latest-anchor">
-                            <button className="jump-latest-pill" onClick={() => scrollToLatest('smooth')}>
+                            <button className="jump-latest-pill" onClick={() => {
+                                scrollToLatest('smooth');
+                                // Taken to what arrived: read it, if a read of it was
+                                // refused (api/conversationReads.ts).
+                                readerRef.current?.retry();
+                            }}>
                                 {missedCount > 0
                                     ? `${missedCount} new message${missedCount === 1 ? '' : 's'}`
                                     : 'Jump to latest'}

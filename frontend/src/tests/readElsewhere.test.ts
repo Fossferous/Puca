@@ -13,10 +13,12 @@ import { makeFakeIndexedDb, type FakeIndexedDb } from './fakeIndexedDb';
  * webPushLocal.ts), with the socket, the desktop shell, the browser's
  * Notification, the push worker's registration and Android's plugin replaced
  * by recorders:
- *  - SAYING SO: a conversation seen here sends `ConversationSeen` in the
- *    bytes the server's own test parses (fixtures/readElsewhere.json), only
- *    on a socket whose server confirmed it, once until something new arrives
- *    in it, and for nothing that is not a conversation;
+ *  - SAYING SO: a conversation read here (api/conversationReads.ts decides
+ *    when; conversationReads.test.ts) sends `ConversationSeen` in the bytes
+ *    the server's own test parses (fixtures/readElsewhere.json), only on a
+ *    socket whose server confirmed it, once until something new arrives in
+ *    it, again over the next socket if recent, and for nothing that is not a
+ *    conversation; one merely on screen sends nothing;
  *  - HEARING IT: `ConversationRead` takes away exactly that conversation's
  *    notification on each surface, and nothing else (every take-away test has
  *    a notification beside it that must stay), and tells nobody (no echo).
@@ -27,10 +29,6 @@ const env = vi.hoisted(() => ({
     mobile: false,
     mobileNative: false,
     foreground: false,
-    /** What the desktop shell's `get_idle_seconds` answers (OS-wide input;
-     *  null: the shell's -1 of a desktop with no probe, as the mock's other
-     *  commands answer). */
-    osIdle: null as number | null,
     invokes: [] as { cmd: string; args: Record<string, unknown> | undefined }[],
     androidCleared: [] as (string | undefined)[],
     features: new Set<string>(),
@@ -64,7 +62,7 @@ const fakeSocket = {
 vi.mock('@tauri-apps/api/core', () => ({
     invoke: async (cmd: string, args?: Record<string, unknown>) => {
         env.invokes.push({ cmd, args });
-        return cmd === 'get_idle_seconds' ? env.osIdle ?? -1 : null;
+        return null;
     },
 }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => { } }));
@@ -76,26 +74,13 @@ const embed = await import('../api/embedHost');
 await import('@tauri-apps/api/core');
 
 /** An embedding host (docs/EMBEDDING.md), declared as Púca for Steam Deck
- *  declares one: its answer to "is the app on screen?", and (`withIdle`)
- *  how long since the Deck's own controls were used. */
-const host = { foreground: false, idle: null as number | null | 'throws' };
-function declareHost(withIdle = false) {
+ *  declares one: its answer to "is the app on screen?". */
+const host = { foreground: false };
+function declareHost() {
     (window as unknown as Record<string, unknown>).__PUCA_EMBED_HOST__ = {
         apiVersion: embed.EMBED_API_VERSION, name: 'Test host', isForeground: () => host.foreground,
-        ...(withIdle ? {
-            idleSeconds: () => {
-                if (host.idle === 'throws') throw new Error('no answer');
-                return host.idle;
-            },
-        } : {}),
     };
     embed.resetEmbedHostForTest();
-}
-
-/** What a timer's callback started (a probe asked of the shell or the
- *  host), run to its end; fake timers leave promises alone. */
-async function flush() {
-    for (let i = 0; i < 50; i++) await Promise.resolve();
 }
 
 async function settle() {
@@ -181,9 +166,7 @@ beforeEach(async () => {
     env.mobile = false;
     env.mobileNative = false;
     env.foreground = false;
-    env.osIdle = null;
     host.foreground = false;
-    host.idle = null;
     env.invokes = [];
     env.androidCleared = [];
     env.features = new Set(['read_elsewhere']);
@@ -194,7 +177,6 @@ beforeEach(async () => {
     Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: idb });
     notify.resetConversationNotificationsForTests();
     re.resetReadElsewhere();
-    re.setConversationsOnScreen([]);
     // Chat's own listener, as it starts it, carried out by desktopNotify.
     stopListening = re.startReadElsewhere(fakeSocket, (read) => { void notify.takeAwayReadElsewhere(read); });
     Object.defineProperty(navigator, 'serviceWorker', {
@@ -242,392 +224,133 @@ describe('the frames', () => {
     });
 });
 
-describe('saying so: a conversation seen here', () => {
+describe('saying so: a conversation read here', () => {
     it('sends ConversationSeen in the bytes the server parses, once until something new arrives in it', () => {
-        notify.seeConversation('chan:srv-1:42');
+        re.reportConversationSeen('chan:srv-1:42');
         expect(env.sent).toEqual([fixture.seen_channel]);
-        notify.seeConversation('chan:srv-1:42');
-        notify.seeConversation('chan:srv-1:42');
+        re.reportConversationSeen('chan:srv-1:42');
+        re.reportConversationSeen('chan:srv-1:42');
         expect(env.sent).toHaveLength(1);
 
         // Something arrived in it: another device may show it now.
         channelMessage(42, 'm1', 'srv-1');
-        notify.seeConversation('chan:srv-1:42');
+        re.reportConversationSeen('chan:srv-1:42');
         expect(env.sent).toEqual([fixture.seen_channel, fixture.seen_channel]);
 
-        notify.seeConversation('dm:conv-1');
+        re.reportConversationSeen('dm:conv-1');
         expect(env.sent.at(-1)).toEqual(fixture.seen_dm);
         // Not a conversation: a server's join notifications, the reminder.
-        notify.seeConversation('join:srv-1');
-        notify.seeConversation('tasks-due');
+        re.reportConversationSeen('join:srv-1');
+        re.reportConversationSeen('tasks-due');
         expect(env.sent).toHaveLength(3);
     });
 
-    it('a message from you is no news to your other devices', () => {
+    // The review of 31107e99: the deciding side said "seen" for a
+    // conversation merely on screen with the window in front (under Settings,
+    // scrolled up, after an absence). Now only a read mark says anything
+    // (api/conversationReads.ts); seeing it takes this device's own away.
+    it('a conversation on screen with the window in front tells nobody by itself: only a read mark does', () => {
+        env.foreground = true;
+        notify.seeConversation('chan:srv-1:42');
         notify.seeConversation('dm:conv-1');
+        dmMessage('conv-1', 'd1');
+        notify.seeConversation('dm:conv-1');
+        expect(env.sent).toEqual([]);
+        // CONTROL: the read mark is said.
+        re.reportConversationSeen('dm:conv-1');
+        expect(env.sent).toEqual([fixture.seen_dm]);
+    });
+
+    it('a message from you is no news to your other devices', () => {
+        re.reportConversationSeen('dm:conv-1');
         notify.notifyNewMessage({
             title: 'me', isOwn: true, isMuted: false, group: { key: 'dm:conv-1', kind: 'dm', where: 'me', author: 'me', messageId: 'o1' },
         });
-        notify.seeConversation('dm:conv-1');
+        re.reportConversationSeen('dm:conv-1');
         expect(env.sent).toHaveLength(1);
     });
 
-    it('says nothing on a socket whose server has not confirmed it, and again on every new socket', () => {
+    it('says nothing on a socket whose server has not confirmed it, and every new socket starts with nothing told', () => {
         env.features = new Set();
-        notify.seeConversation('chan:srv-1:42');
+        re.reportConversationSeen('chan:srv-1:42');
         expect(env.sent).toEqual([]);
         env.features = new Set(['read_elsewhere']);
-        notify.seeConversation('chan:srv-1:42');
+        re.reportConversationSeen('chan:srv-1:42');
         expect(env.sent).toHaveLength(1);
-        // A new socket: its server has been told nothing.
+        // A new socket: its server has been told nothing (the recent read is
+        // told over it, below), and a read again after that is not news.
         deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        notify.seeConversation('chan:srv-1:42');
+        expect(env.sent).toHaveLength(2);
+        re.reportConversationSeen('chan:srv-1:42');
         expect(env.sent).toHaveLength(2);
     });
 
-    it('a message arriving in the conversation on screen, window in front, is said seen a moment later', async () => {
+    it('a read made while no socket was confirmed is told over the next one, if it is recent and nothing has arrived in it since', () => {
         vi.useFakeTimers();
-        re.setConversationsOnScreen(['chan:srv-1:42', 'join:srv-1']);
-        notify.seeConversation('chan:srv-1:42');
-        env.sent = [];
-        env.foreground = true;
-        channelMessage(42, 'm1', 'srv-1');
-        channelMessage(42, 'm2', 'srv-1');
+        // Reconnecting (the phone app opened onto the DM that notified, and read
+        // it): this socket's server has confirmed nothing yet.
+        env.features = new Set();
+        re.reportConversationSeen('dm:conv-1');
         expect(env.sent).toEqual([]);
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_channel]);
+        env.features = new Set(['read_elsewhere']);
+        vi.advanceTimersByTime(2_000);
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        expect(env.sent).toEqual([fixture.seen_dm]);
+        // A socket that still read OPEN while it died took the frame with it:
+        // the next one is told again.
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
 
-        // CONTROLS: a conversation not on screen, and the window not in front.
-        channelMessage(43, 'm3', 'srv-1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toHaveLength(1);
-        env.foreground = false;
-        channelMessage(42, 'm4', 'srv-1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toHaveLength(1);
-        // Gone to the background before the moment came: not seen.
-        env.foreground = true;
-        channelMessage(42, 'm5', 'srv-1');
-        env.foreground = false;
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toHaveLength(1);
+        // CONTROLS: a server that does not confirm it is told nothing; a read
+        // older than the window is not told again (it would close another
+        // device's notification for something this one never had); nor one
+        // that something has arrived in since.
+        env.features = new Set();
+        deliver('ServerFeatures', { features: [] });
+        expect(env.sent).toHaveLength(2);
+        env.features = new Set(['read_elsewhere']);
+        vi.advanceTimersByTime(re.REPLAY_WINDOW_MS);
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        expect(env.sent).toHaveLength(2);
+        re.reportConversationSeen('chan:srv-1:42');
+        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm, fixture.seen_channel]);
+        channelMessage(42, 'm1', 'srv-1');
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        expect(env.sent).toHaveLength(3);
     });
 
-    it('an embedding host that says the app is not on screen is believed over the page\'s own focus (Púca for Steam Deck)', async () => {
-        vi.useFakeTimers();
+    it("an embedding host that says the app is not on screen says nothing read (Púca for Steam Deck)", () => {
         // A hidden Steam browser view: document.hasFocus() is true all the
         // time (docs/EMBEDDING.md, isForeground), and the host says hidden.
         env.foreground = true;
         host.foreground = false;
         declareHost();
-        re.setConversationsOnScreen(['chan:srv-1:42', 'dm:conv-1', 'join:srv-1']);
-        channelMessage(42, 'm1', 'srv-1');
-        dmMessage('conv-1', 'd1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        // Chat's own sightings (a switch, a focus) and a new socket's.
-        notify.seeConversation('chan:srv-1:42');
-        notify.seeConversation('dm:conv-1');
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
+        re.reportConversationSeen('chan:srv-1:42');
+        re.reportConversationSeen('dm:conv-1');
         expect(env.sent).toEqual([]);
-
-        // CONTROL: the host says it is on screen, and the same is said seen.
+        // CONTROL: the host says it is on screen.
         host.foreground = true;
-        channelMessage(42, 'm2', 'srv-1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_channel]);
-        notify.seeConversation('dm:conv-1');
-        expect(env.sent).toEqual([fixture.seen_channel, fixture.seen_dm]);
-        // CONTROL: a host that cannot answer leaves it to the page's focus.
-        delete (window as unknown as Record<string, unknown>).__PUCA_EMBED_HOST__;
-        embed.resetEmbedHostForTest();
-        channelMessage(42, 'm3', 'srv-1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toHaveLength(3);
+        re.reportConversationSeen('dm:conv-1');
+        expect(env.sent).toEqual([fixture.seen_dm]);
     });
 
-    it('what is in front of the person when a new socket is confirmed is said seen over it: a sighting the old one lost is not lost', async () => {
-        re.setConversationsOnScreen(['dm:conv-1', 'join:srv-1']);
-        env.foreground = true;
-        // Reconnecting (the phone app opened onto the DM that notified): this
-        // socket's server has confirmed nothing yet.
+    // What the old held list dropped on a reset had no test (L4). Its place:
+    // the reads remembered for the next socket go with the session.
+    it('a sign-out forgets every read: the next session is told none of them', () => {
         env.features = new Set();
-        notify.seeConversation('dm:conv-1');
-        expect(env.sent).toEqual([]);
-        env.features = new Set(['read_elsewhere']);
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_dm]);
-        // A socket that still read OPEN while it died took the frame with it:
-        // the next one is told again.
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
-
-        // CONTROLS: not in front of the person when it is confirmed, and a
-        // server that does not confirm it, say nothing.
-        env.foreground = false;
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        env.foreground = true;
-        env.features = new Set();
-        deliver('ServerFeatures', { features: [] });
-        await flush();
-        expect(env.sent).toHaveLength(2);
-        // Nor once Chat has nothing on screen.
-        env.features = new Set(['read_elsewhere']);
-        re.setConversationsOnScreen([]);
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        await flush();
-        expect(env.sent).toHaveLength(2);
-    });
-
-    // What nobody asked for (a message arriving, a socket coming back) is
-    // said seen only if somebody has used this device lately: a window in
-    // front of an empty room is not a person. The bug: the desktop app left
-    // focused on a DM in an unlocked, empty room took every message's
-    // notification off the phone 1.5 s after it buzzed, and a network blip
-    // did it again.
-    it('a desktop left alone with the app in front says nothing seen by itself: nobody has touched the PC', async () => {
-        vi.useFakeTimers();
-        re.setConversationsOnScreen(['dm:conv-1', 'join:srv-1']);
-        env.foreground = true;
-        env.osIdle = 3600;
-        dmMessage('conv-1', 'd1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        // A network blip: a new socket is confirmed with the DM still on screen.
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        await flush();
-        expect(env.sent).toEqual([]);
-        expect(env.invokes.filter(c => c.cmd === 'get_idle_seconds')).toHaveLength(2);
-        // At the line: still nobody.
-        env.osIdle = 60;
-        dmMessage('conv-1', 'd2');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toEqual([]);
-
-        // CONTROL: the PC used a moment ago (a key, the mouse, anywhere on
-        // it), and the same is said seen, both ways.
-        env.osIdle = 3;
-        dmMessage('conv-1', 'd3');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_dm]);
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
-        // Chat's own sightings (a switch, a click into the window: the
-        // person's own doing) are not held to it.
-        env.osIdle = 3600;
-        notify.seeConversation('chan:srv-1:42');
-        expect(env.sent.at(-1)).toEqual(fixture.seen_channel);
-    });
-
-    // The bug: what was held back for want of a person was dropped for good.
-    // The person came back to a window that never lost focus, read what had
-    // arrived, and no other device was told: no focus event fires for a
-    // window that kept it, and Chat says it again only on a switch or a
-    // return to the window.
-    it('a sighting held back because nobody was at the PC is said once somebody is back, the window never having left the front', async () => {
-        vi.useFakeTimers();
-        re.setConversationsOnScreen(['dm:conv-1', 'join:srv-1']);
-        env.foreground = true;
-        env.osIdle = 120;
-        dmMessage('conv-1', 'd1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toEqual([]);
-        // Still nobody, a while on: nothing.
-        env.osIdle = 300;
-        await vi.advanceTimersByTimeAsync(10 * re.HELD_RECHECK_MS);
-        await flush();
-        expect(env.sent).toEqual([]);
-        // Back: the mouse moved somewhere on the PC (the page sees none of
-        // it), and no focus event, no new message.
-        env.osIdle = 1;
-        await vi.advanceTimersByTimeAsync(re.HELD_RECHECK_MS);
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_dm]);
-        // Said once, and the shell is asked nothing more for it.
-        const asked = () => env.invokes.filter(c => c.cmd === 'get_idle_seconds').length;
-        const askedThen = asked();
-        await vi.advanceTimersByTimeAsync(10 * re.HELD_RECHECK_MS);
-        await flush();
-        expect(env.sent).toHaveLength(1);
-        expect(asked()).toBe(askedThen);
-
-        // Input in the window says it at once (a key pressed in it).
-        env.osIdle = 300;
-        dmMessage('conv-1', 'd2');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toHaveLength(1);
-        env.osIdle = 0;
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
-
-        // CONTROLS: somebody back while the window is not in front says
-        // nothing (Chat says it when the window comes back), and what was
-        // held is not said once it is off screen (Chat says the new one).
-        env.osIdle = 300;
-        dmMessage('conv-1', 'd3');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        env.foreground = false;
-        env.osIdle = 1;
-        await vi.advanceTimersByTimeAsync(3 * re.HELD_RECHECK_MS);
-        await flush();
-        expect(env.sent).toHaveLength(2);
-        env.foreground = true;
-        re.setConversationsOnScreen(['chan:srv-1:42', 'join:srv-1']);
-        await vi.advanceTimersByTimeAsync(3 * re.HELD_RECHECK_MS);
-        await flush();
-        expect(env.sent).toHaveLength(2);
-        // A new socket confirmed with nobody there holds what is on screen
-        // the same way, and says it over itself once somebody is back.
-        re.setConversationsOnScreen(['dm:conv-1', 'join:srv-1']);
-        env.osIdle = 300;
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        await flush();
-        expect(env.sent).toHaveLength(2);
-        env.osIdle = 1;
-        await vi.advanceTimersByTimeAsync(re.HELD_RECHECK_MS);
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm, fixture.seen_dm]);
-        // CONTROL: over a socket whose server has not confirmed it nothing
-        // could be said, so nothing is held, and the shell is not polled.
-        env.osIdle = 300;
-        env.features = new Set();
-        deliver('ServerFeatures', { features: [] });
-        await flush();
-        const askedOld = asked();
-        await vi.advanceTimersByTimeAsync(10 * re.HELD_RECHECK_MS);
-        await flush();
-        expect(asked()).toBe(askedOld);
-        expect(env.sent).toHaveLength(3);
-    });
-
-    it('without an OS-wide probe (the web app, Android), what was held back is said at the next input in the page', async () => {
-        env.tauri = false;
-        vi.useFakeTimers();
-        re.setConversationsOnScreen(['dm:conv-1']);
-        env.foreground = true;
-        vi.advanceTimersByTime(61_000);
-        dmMessage('conv-1', 'd1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toEqual([]);
-        // Nothing else could tell, so nothing is polled for it meanwhile.
-        expect(vi.getTimerCount()).toBe(0);
-        await vi.advanceTimersByTimeAsync(10 * re.HELD_RECHECK_MS);
-        await flush();
-        expect(env.sent).toEqual([]);
-        // A tap on the page: somebody is there, the DM still in front of them.
-        window.dispatchEvent(new Event('pointerdown'));
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_dm]);
-        // Once: more input says nothing more.
-        window.dispatchEvent(new Event('pointermove'));
-        await flush();
-        expect(env.sent).toHaveLength(1);
-    });
-
-    it('without an OS-wide probe (the web app, Android), input in the page says somebody is there, and so does opening it', async () => {
-        env.tauri = false;
-        vi.useFakeTimers();
-        re.setConversationsOnScreen(['dm:conv-1']);
-        env.foreground = true;
-        // Just opened (onto the DM that notified, say): that was somebody.
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_dm]);
-        // A minute and more with nothing touched in the page.
-        vi.advanceTimersByTime(61_000);
-        dmMessage('conv-1', 'd1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_dm]);
-        // CONTROL: a key pressed in the page, and a tap.
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
-        dmMessage('conv-1', 'd2');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
-        vi.advanceTimersByTime(61_000);
-        window.dispatchEvent(new Event('pointerdown'));
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        await flush();
-        expect(env.sent).toHaveLength(3);
-        // The page brought back on screen (a phone's app opened from its
-        // notification, which the page never sees as input): somebody did
-        // that. CONTROL: the page going to the background is nobody.
-        const shownAs = (state: DocumentVisibilityState) => {
-            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
-            document.dispatchEvent(new Event('visibilitychange'));
-        };
-        vi.advanceTimersByTime(61_000);
-        shownAs('hidden');
-        dmMessage('conv-1', 'd3');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toHaveLength(3);
-        shownAs('visible');
-        dmMessage('conv-1', 'd4');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        delete (document as { visibilityState?: unknown }).visibilityState;
-        expect(env.sent).toHaveLength(4);
-        // And once Chat has gone (a sign-out), input is no longer listened for.
+        re.reportConversationSeen('dm:conv-1');
+        re.reportConversationSeen('chan:srv-1:42');
         stopListening?.();
-        stopListening = null;
-        expect(re.pageInputListenedForTest()).toBe(false);
-    });
-
-    it("an embedding host's idle time is believed where it gives one (Púca for Steam Deck: the Deck's own controls)", async () => {
-        env.tauri = false;
-        vi.useFakeTimers();
-        host.foreground = true;
-        host.idle = 3600;
-        declareHost(true);
-        env.foreground = true;
-        re.setConversationsOnScreen(['chan:srv-1:42']);
-        channelMessage(42, 'm1', 'srv-1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
+        env.features = new Set(['read_elsewhere']);
+        stopListening = re.startReadElsewhere(fakeSocket, (read) => { void notify.takeAwayReadElsewhere(read); });
         deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        await flush();
-        // A host that cannot answer: nothing is said either (a notification
-        // kept is the lesser mistake).
-        host.idle = 'throws';
-        channelMessage(42, 'm2', 'srv-1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
         expect(env.sent).toEqual([]);
-        // CONTROL: the Deck's controls used a moment ago.
-        host.idle = 2;
-        channelMessage(42, 'm3', 'srv-1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_channel]);
-        // CONTROL: input in the full view counts beside the host's.
-        host.idle = 3600;
-        window.dispatchEvent(new Event('touchstart'));
-        channelMessage(42, 'm4', 'srv-1');
-        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
-        await flush();
-        expect(env.sent).toEqual([fixture.seen_channel, fixture.seen_channel]);
+        // CONTROL: without the sign-out, the same reads are told.
+        env.features = new Set();
+        re.reportConversationSeen('dm:conv-1');
+        env.features = new Set(['read_elsewhere']);
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        expect(env.sent).toEqual([fixture.seen_dm]);
     });
 });
 
@@ -815,7 +538,7 @@ describe('hearing it: another device saw a conversation', () => {
         deliver('ConversationRead', { server_id: 's1', channel_ids: [7] });
         await settle();
         expect(centre().has('chan:s1:7')).toBe(true);
-        notify.seeConversation('chan:s1:8');
+        re.reportConversationSeen('chan:s1:8');
         expect(env.sent).toEqual([]);
     });
 });

@@ -45,11 +45,18 @@
 // (a stand-in WebSocket under it: its ServerFeatures latch and its dispatch)
 // and Chat's own listener, and must take away exactly that conversation's
 // toast (desktop, by key) or notification (web, a real close event), never
-// another's (CONTROLS: #random's, and a frame for another server). Seeing a
-// conversation here sends ConversationSeen in the fixture's bytes, once, and
-// nothing on a socket whose server did not confirm `read_elsewhere`
-// (CONTROL). NEGATIVE CONTROL: the 0.9.860 module, which has no listener,
-// keeps every toast through the same frames, so it fails.
+// another's (CONTROLS: #random's, and a frame for another server). SAYING SO
+// is a READ here (api/conversationReads.ts, the rule Chat's own read mark
+// follows), never a conversation merely on screen with the window in front
+// (CONTROL): with the page's clock two minutes on and nobody there, a message
+// arriving and the REAL cursor crossing the window (real pointermove events,
+// counted) read nothing and tell nobody (the review's M1); the stand-in
+// shell's own lock event, a message 5 s later and the unlock alone read
+// nothing (L1); a real click, and after the unlock a real key, read it and
+// send ConversationSeen in the fixture's bytes, once; a stopped reader (signed
+// out) reads nothing; a socket whose server did not confirm `read_elsewhere`
+// is told nothing (CONTROL). NEGATIVE CONTROL: the 0.9.860 module, which has
+// no listener, keeps every toast through the same frames, so it fails.
 //
 // SAFE ON THE OWNER'S DESKTOP: headless FULL Chromium (Playwright's headless
 // shell refuses notifications) with NativeNotifications and
@@ -105,7 +112,7 @@ const AT_860 = await bundle(
 // The same modules with the read-elsewhere half and the real socket client
 // (and, for the control, 0.9.860's module beside the same socket client).
 const READ_NOW = await bundle(
-    "export * from './api/desktopNotify'; export * from './api/readElsewhere'; export { wsClient } from './api/websocket';",
+    "export * from './api/desktopNotify'; export * from './api/readElsewhere'; export * from './api/conversationReads'; export { wsClient } from './api/websocket';",
     'Notify',
 );
 const READ_AT_860 = await bundle(
@@ -142,6 +149,11 @@ const NOTIFICATION_PLUGIN_INIT = '!function(){"use strict";async function i(i,n=
  *  registers, so the run can play the shell's own events back. */
 const FAKE_SHELL = `(() => {
     const shell = window.__shell = { calls: [], listeners: [] };
+    // What Tauri injects beside its internals for the event plugin: an
+    // unlisten (a sign-out stops the read rule's lock listener) asks it.
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+        unregisterListener: (event, id) => { shell.listeners = shell.listeners.filter(l => l.id !== id); },
+    };
     window.__TAURI_INTERNALS__ = {
         metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
         plugins: {},
@@ -197,8 +209,9 @@ const CLOCK = `(() => {
     let offset = 0;
     Date.now = () => realNow() + offset;
     window.__advance = (ms) => { offset += ms; };
-    // Away from the window, as with a game in front of it.
-    Document.prototype.hasFocus = () => false;
+    // Away from the window, as with a game in front of it, unless a check
+    // brings it to the front (window.__focused, the read checks below).
+    Document.prototype.hasFocus = () => window.__focused === true;
 })();`;
 
 /** The conversation, in the shapes Chat.tsx sends: #general busy with three
@@ -469,6 +482,95 @@ async function startSocket(page, features) {
 }
 const withIds = (frame, payload) => ({ ...frame, payload });
 
+/**
+ * SAYING SO, the deciding side (api/conversationReads.ts), in the real page
+ * with its real input events and the stand-in shell's real event plumbing:
+ * only a READ here tells the account's other devices, by the rule Chat's own
+ * read mark follows. Chat is played by a view (#random open, its list seen
+ * and at its end) whose read marks are recorded beside the frames.
+ */
+async function sayingSo(page) {
+    const want = withIds(READ_FIXTURE.seen_channel, { channel_id: 8 });
+    const state = () => page.evaluate(() => ({ sent: window.__sent(), marks: [...window.__marks] }));
+    // CONTROL: on screen with the window in front is not a read by itself.
+    await page.evaluate(() => {
+        window.__focused = true;
+        window.Notify.seeConversation('chan:s1:8');
+        window.Notify.seeConversation('chan:s1:8');
+    });
+    ck((await page.evaluate(() => window.__sent())).length === 0, 'CONTROL read elsewhere, desktop: #random on screen with the window in front tells nobody by itself (only a read mark does)');
+    await page.evaluate(() => {
+        window.__marks = [];
+        window.__moves = 0;
+        window.addEventListener('pointermove', () => { window.__moves++; }, true);
+        window.__reader = window.Notify.startConversationReader({
+            open: () => ({ key: 'chan:s1:8', channelId: 8 }),
+            listSeen: () => true,
+            atBottom: () => true,
+            markRead: (c) => window.__marks.push(c.key),
+        });
+    });
+    const arrives = (id) => page.evaluate((id) => {
+        window.Notify.notifyNewMessage({
+            title: 'carol sent a message', isOwn: false, isMuted: false, notifyKey: 'chan:s1', nav: 'server:s1',
+            group: { key: 'chan:s1:8', kind: 'channel', where: '#random', author: 'carol', messageId: id },
+        });
+        window.__reader.arrived('chan:s1:8');
+    }, id);
+    // The review's M1: back after an absence, the focus kept from before. Two
+    // minutes on the page's clock with nobody, a message arrives, and the real
+    // cursor crosses the window on its way elsewhere.
+    await page.evaluate(() => window.__advance(120_000));
+    await arrives('r1');
+    await page.waitForTimeout(1800);
+    await page.mouse.move(5, 5);
+    await page.mouse.move(600, 400, { steps: 15 });
+    await page.waitForTimeout(200);
+    const crossed = await state();
+    const moves = await page.evaluate(() => window.__moves);
+    ck(moves > 0 && crossed.sent.length === 0 && crossed.marks.length === 0,
+        'read elsewhere, desktop: back after two minutes away, a message on screen and the real cursor crossing the window: nothing read, nothing told',
+        `(${moves} pointermove events, ${crossed.sent.length} frames, ${crossed.marks.length} read marks)`);
+    // POSITIVE CONTROL: a real click in the window is somebody: read, and told
+    // once in the bytes the server parses.
+    await page.mouse.click(600, 400);
+    await page.waitForTimeout(100);
+    await page.mouse.click(600, 400);
+    await page.waitForTimeout(100);
+    const clicked = await state();
+    ck(clicked.sent.length === 1 && JSON.stringify(clicked.sent[0]) === JSON.stringify(want) && JSON.stringify(clicked.marks) === JSON.stringify(['chan:s1:8']),
+        'read elsewhere, desktop: then a real click in the window reads it, and says so once, as ConversationSeen', JSON.stringify(clicked));
+    // The review's L1: the lock screen, through the shell's own event
+    // (session_events.rs), a message 5 s after Win+L.
+    const heard = await page.evaluate(() => window.__shell.emit('system-suspend-or-lock', { reason: 'lock' }));
+    await page.evaluate(() => window.__advance(5_000));
+    await arrives('r2');
+    await page.waitForTimeout(1800);
+    const locked = await state();
+    const unlockHeard = await page.evaluate(() => window.__shell.emit('system-session-unlock', { reason: 'unlock' }));
+    await page.waitForTimeout(100);
+    const unlocked = await state();
+    ck(heard >= 1 && unlockHeard >= 1 && locked.sent.length === 1 && unlocked.sent.length === 1 && unlocked.marks.length === 1,
+        'read elsewhere, desktop: the PC locked, a message 5 s later, and the unlock alone: nothing read, nothing told',
+        `(lock heard by ${heard}, unlock by ${unlockHeard}; ${unlocked.sent.length} frames)`);
+    // CONTROL: a real key in the window after the unlock reads it.
+    await page.keyboard.press('a');
+    await page.waitForTimeout(100);
+    const typed = await state();
+    ck(typed.sent.length === 2 && JSON.stringify(typed.sent[1]) === JSON.stringify(want) && typed.marks.length === 2,
+        'read elsewhere, desktop: then a real key in the window reads it and says so', JSON.stringify(typed));
+    // Signed out: the reader stops listening (a click reads nothing more, and
+    // the shell's lock event has no listener left).
+    await page.evaluate(() => { window.__reader.stop(); });
+    await page.waitForTimeout(100);
+    await arrives('r3');
+    await page.waitForTimeout(1800);
+    await page.mouse.click(600, 400);
+    await page.waitForTimeout(100);
+    const lockAfter = await page.evaluate(() => window.__shell.emit('system-suspend-or-lock', { reason: 'lock' }));
+    ck((await state()).sent.length === 2 && lockAfter === 0, 'read elsewhere, desktop: a stopped reader (signed out) reads nothing more and listens for nothing', `(lock heard by ${lockAfter})`);
+}
+
 for (const [name, module] of [['now', READ_NOW], ['0.9.860 (control)', READ_AT_860]]) {
     const { page, context, errors } = await openPage({ module, shell: true, socket: true });
     await playConversation(page);
@@ -491,11 +593,7 @@ for (const [name, module] of [['now', READ_NOW], ['0.9.860 (control)', READ_AT_8
         ck(JSON.stringify(afterDm) === JSON.stringify(['chan:s1:8']), 'read elsewhere, desktop: the DM read there takes its toast away', afterDm.join(' '));
         ck(JSON.stringify(afterOther) === JSON.stringify(['chan:s1:8']), 'CONTROL read elsewhere, desktop: a read of another server takes nothing here', afterOther.join(' '));
         ck((await page.evaluate(() => window.__sent())).length === 0, 'read elsewhere, desktop: taking them away told nobody (no echo)');
-        // Saying so: seen here, once, in the bytes the server parses.
-        await page.evaluate(() => { window.Notify.seeConversation('chan:s1:8'); window.Notify.seeConversation('chan:s1:8'); });
-        const sent = await page.evaluate(() => window.__sent());
-        const want = withIds(READ_FIXTURE.seen_channel, { channel_id: 8 });
-        ck(sent.length === 1 && JSON.stringify(sent[0]) === JSON.stringify(want), 'read elsewhere, desktop: #random seen here says so once, as ConversationSeen', JSON.stringify(sent));
+        await sayingSo(page);
         ck(errors.length === 0, 'read elsewhere, desktop: no page error', errors.join(' | '));
     } else {
         ck(JSON.stringify(afterChannel) === JSON.stringify(before) && before.length === judgeShell(await page.evaluate(() => window.__shell.calls)).centre.size,
@@ -510,8 +608,8 @@ for (const [name, module] of [['now', READ_NOW], ['0.9.860 (control)', READ_AT_8
 {
     const { page, context } = await openPage({ module: READ_NOW, shell: true, socket: true });
     await startSocket(page, ['presence']);
-    await page.evaluate(() => { window.Notify.seeConversation('chan:s1:7'); window.Notify.seeConversation('dm:c1'); });
-    ck((await page.evaluate(() => window.__sent())).length === 0, 'CONTROL read elsewhere: nothing is said to a server that did not confirm it');
+    await page.evaluate(() => { window.Notify.reportConversationSeen('chan:s1:7'); window.Notify.reportConversationSeen('dm:c1'); });
+    ck((await page.evaluate(() => window.__sent())).length === 0, 'CONTROL read elsewhere: a read is said to no server that did not confirm it');
     await context.close();
 }
 

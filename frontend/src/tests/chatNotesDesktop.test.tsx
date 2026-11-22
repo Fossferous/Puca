@@ -364,6 +364,11 @@ describe('Notes over the chat: the conversation under it is not on screen', () =
     async function openBob() {
         h.dms = [BOB_DM];
         await mountChat();
+        // A server-less account is greeted by the welcome popup, a full-screen
+        // dialog over the chat (Chat's dialogOverChat): closed first, as a
+        // person would before they could reach the DM list under it.
+        await click(host!.querySelector('.welcome-popup-close'));
+        expect(host!.querySelector('.welcome-popup-overlay')).toBeNull();
         await click(host!.querySelector('.friends-dashboard .dm-item'));
     }
 

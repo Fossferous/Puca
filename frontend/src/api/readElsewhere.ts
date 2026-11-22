@@ -7,60 +7,35 @@
  * device took away only its own (desktopNotify.ts, `seeConversation`).
  *
  * TWO HALVES, both over the account's own socket and nothing else:
- *  - SAYING SO. When a conversation is on this device's screen with its
- *    window in front of the person (the moment desktopNotify takes its own
- *    notification away), this sends `ConversationSeen` naming it: a channel
- *    by id, a DM by conversation id. Once per conversation per socket until
- *    something new arrives in it (`noteConversationActivity`): a focus, a
- *    blur and a focus again say nothing new. A message that arrives in the
- *    conversation on screen while the window is in front, with somebody at
- *    the device, is seen too, and said a moment later (LIVE_SEEN_DELAY_MS),
- *    so the phone's notification for a conversation going on at the desk
- *    goes as it comes.
+ *  - SAYING SO. When this device marks a conversation read, by the one rule
+ *    and at the moments api/conversationReads.ts decides (Chat's own read
+ *    mark goes with it), it sends `ConversationSeen` naming it: a channel by
+ *    id, a DM by conversation id (`reportConversationSeen`). Once per
+ *    conversation per socket until something new arrives in it
+ *    (`noteConversationActivity`): reading it again with nothing new says
+ *    nothing new.
  *  - HEARING IT. `ConversationRead` from the server (another device of this
- *    account saw a conversation, or marked a whole server read) is parsed
+ *    account read a conversation, or marked a whole server read) is parsed
  *    here (`parseConversationRead`) and carried out by desktopNotify
  *    (`takeAwayReadElsewhere`): the desktop toast by its key, the web page's
  *    notification and the push worker's by their tag, Android's by its key.
  *
- * IN FRONT OF THE PERSON is the page's own answer (appIsForeground) unless an
- * embedding host gives one (docs/EMBEDDING.md, isForeground): a hidden Steam
- * browser view reports document.hasFocus() true all the time, and saying
- * "seen" from it would take the account's other notifications away for
- * messages nobody saw (`personIsLooking`).
- *
- * AND SOMEBODY IS THERE, for what nobody asked for: a message arriving in
- * the conversation on screen, and a new socket coming back with one on
- * screen. A window in front of an empty room is not a person: the desktop
- * app left focused on a DM in an unlocked room took every message's
- * notification off the phone a moment after it buzzed. So those are said
- * only after input in the last SEEN_INPUT_SECS (`personRecentlyActive`): the
- * desktop's OS-wide probe (get_idle_seconds, what idle presence reads), an
- * embedding host's idleSeconds beside input in the page, and with neither
- * (the web app, Android) input in the page, opening it or bringing it back
- * on screen counting. What that holds back is said as soon as somebody is
- * there, while it is still on screen with the window in front
- * (`holdUntilSomebodyIsThere`): a person coming back to a window that never
- * lost its focus fires no focus event, and reads what arrived all the same.
- * Chat's own sightings (a switch, a return to the window) are the person's
- * own doing and are not held to it.
- *
  * Never sent unless THIS socket's server confirmed `read_elsewhere` in
  * ServerFeatures (an older server answers an unknown frame with an Error,
  * which the chat view shows as a notice), and the server sends the frame only
- * to a socket that announced it in `caps=`. A sighting made while no socket
- * was confirmed, or over one that died with the frame, is not lost: when the
- * next socket's server confirms it, what is on screen in front of the person
- * then is told over it. Ids only: no content, no sender.
+ * to a socket that announced it in `caps=`. A read made while no socket was
+ * confirmed (the app opened, or brought back, onto the conversation that
+ * notified while it reconnects), or told over a socket that died with the
+ * frame, is not lost: the next socket whose server confirms it is told the
+ * reads of the last REPLAY_WINDOW_MS that nothing new has arrived in since.
+ * Ids only: no content, no sender, no time.
  *
  * The socket is HANDED IN (`startReadElsewhere`), never imported: Púca Notes
  * reaches desktopNotify, which reaches this module, and Notes must never
  * touch the socket (notesNoSocket.test.ts). Until Chat starts it, saying so
  * is a no-op.
  */
-import { hostIdleSeconds, hostReportsIdle, hostSaysForeground } from './embedHost';
-import { appIsForeground, isTauri } from './platform';
-import { combineHostIdle } from '../utils/afkIdle';
+import { hostSaysForeground } from './embedHost';
 
 /** What this module needs of the socket client (api/websocket.ts wsClient). */
 export interface ReadElsewhereSocket {
@@ -76,20 +51,12 @@ let socket: ReadElsewhereSocket | null = null;
 /** The capability, in the one `caps=` list (CLIENT_CAPS) and ServerFeatures. */
 export const READ_ELSEWHERE_FEATURE = 'read_elsewhere';
 
-/** A message that arrives in the conversation on screen is said seen this
- *  long after it, once for a burst: about the time it takes to be read. */
-export const LIVE_SEEN_DELAY_MS = 1500;
-
-/** Input this recent says somebody is at this device: the quiet after which
- *  a device tells its server its person is inactive (activityReporter.ts
- *  REPORT_AFTER_SECS: "a pause to read a message is not a transition"). */
-export const SEEN_INPUT_SECS = 60;
-
-/** How often a sighting held back for want of a person asks the desktop's or
- *  an embedding host's probe again (`holdUntilSomebodyIsThere`): the cadence
- *  idle presence asks it at while away (activityReporter.ts IDLE_POLL_MS).
- *  Input in the page asks at once. */
-export const HELD_RECHECK_MS = 3000;
+/** A read made this recently is told again over the next confirmed socket
+ *  (a reconnect after the app came back takes a second or two), unless
+ *  something new has arrived in the conversation since. Longer, and a read
+ *  from before a long outage would take off another device a notification
+ *  for a message this one never had. */
+export const REPLAY_WINDOW_MS = 15_000;
 
 /** At most this many conversations are remembered as told on one socket. */
 const MAX_TOLD = 500;
@@ -145,243 +112,86 @@ export function seenTarget(key: string): { channel_id: number } | { conversation
 
 // ---- saying so -----------------------------------------------------------
 
-/**
- * Is this device's window in front of its person? An embedding host's answer
- * where it gives one (embedHost.ts hostSaysForeground: a hidden Steam browser
- * view keeps document.hasFocus() true), else the page's own
- * (platform.ts appIsForeground), as desktopNotify decides a notification.
- */
-export function personIsLooking(): boolean {
-    return hostSaysForeground() ?? appIsForeground();
-}
-
-/** Input in the page since Chat started this (Date.now() ms; null: none),
- *  and the page coming back on screen (a phone's app brought to the front:
- *  the person did that, often from a notification, which the page never
- *  sees as input). A window's focus alone is not counted: it can come with
- *  nobody there (the window in front of it closing). */
-let lastPageInputMs: number | null = null;
-/** When Chat started this: opening the app, where nothing better can tell. */
-let startedAtMs = 0;
-const PAGE_INPUT_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const;
-const PAGE_INPUT_OPTS: AddEventListenerOptions = { capture: true, passive: true };
-const onPageInput = () => {
-    lastPageInputMs = Date.now();
-    // Somebody is here: what was held back for want of them is said now.
-    if (held.size > 0) recheckHeld();
-};
-const onPageShown = () => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') onPageInput();
-};
-let pageInputListened = false;
-
-/**
- * Has somebody used this device in the last SEEN_INPUT_SECS? The desktop app
- * asks the system (get_idle_seconds: OS-wide, what idle presence reads, so
- * the app opening or relaunching by itself is no input); an embedding host
- * that says (docs/EMBEDDING.md, idleSeconds: Púca for Steam Deck reads the
- * Deck's own controls) is asked, input in the page beside it; with neither
- * (the web app, Android, a desktop whose system cannot say) it is input in
- * the page, opening the app or bringing it back on screen counting. A probe
- * that fails says no: a
- * notification left up on another device is the lesser mistake.
- */
-export async function personRecentlyActive(): Promise<boolean> {
-    let probed: number | null = null;
-    try {
-        if (!isTauri() && hostReportsIdle()) {
-            probed = combineHostIdle(await hostIdleSeconds(), lastPageInputMs, Date.now());
-        } else if (isTauri()) {
-            const { invoke } = await import('@tauri-apps/api/core');
-            const secs = await invoke<number>('get_idle_seconds');
-            probed = typeof secs === 'number' && Number.isFinite(secs) && secs >= 0 ? secs : null;
-        }
-    } catch {
-        return false;
-    }
-    if (probed !== null) return probed < SEEN_INPUT_SECS;
-    const since = Math.max(lastPageInputMs ?? 0, startedAtMs);
-    return (Date.now() - since) / 1000 < SEEN_INPUT_SECS;
-}
-
-/** Whether input in the page is being listened for (tests). */
-export function pageInputListenedForTest(): boolean {
-    return pageInputListened;
-}
-
 /** Conversations told on the CURRENT socket with nothing new in them since. */
 const told = new Set<string>();
-/** The conversations on screen right now, as Chat sees them. */
-let onScreen: readonly string[] = [];
-let liveTimer: ReturnType<typeof setTimeout> | null = null;
-const liveKeys = new Set<string>();
-/** Moves on every reset: a probe still out from before one says nothing. */
-let epoch = 0;
-/** Sightings held back because nobody was at the device
- *  (`reportIfSomebodyIsThere`), said once somebody is (`recheckHeld`). */
-const held = new Set<string>();
-let heldTimer: ReturnType<typeof setInterval> | null = null;
-let heldProbeOut = false;
+/** Reads made here, newest last (key -> Date.now() ms), with nothing new
+ *  heard of in them since: what the next confirmed socket is told again. */
+const recent = new Map<string, number>();
 
-/**
- * Say `keys` seen if they are still on screen, in front of the person, and
- * somebody has used this device lately (`personRecentlyActive`, asked once
- * for all of them). For what nobody asked for: the live path, a new socket.
- * With nobody there they are held until somebody is.
- */
-function reportIfSomebodyIsThere(keys: readonly string[]): void {
-    if (keys.length === 0 || !personIsLooking()) return;
-    const at = epoch;
-    void personRecentlyActive().then((active) => {
-        if (at !== epoch || !personIsLooking()) return;
-        if (!active) {
-            holdUntilSomebodyIsThere(keys);
-            return;
-        }
-        for (const k of keys) if (onScreen.includes(k)) reportConversationSeen(k);
-    });
-}
-
-/**
- * Nobody was at the device when `keys` came up: hold them, and say them when
- * somebody is, while they are still on screen with the window in front. A
- * person coming back to a window that never lost its focus fires no focus
- * event, and reads what arrived all the same. Input in the page asks at once
- * (`onPageInput`); input it never sees (the PC's mouse or keys anywhere else,
- * the Deck's own controls) only a probe can tell, so the desktop's and an
- * embedding host's are asked again every HELD_RECHECK_MS while one is held.
- * Without either, nothing but input in the page could tell, and nothing is
- * polled.
- */
-function holdUntilSomebodyIsThere(keys: readonly string[]): void {
-    // Nothing could be said over this socket anyway (an older server).
-    if (!socket || !socket.hasServerFeature(READ_ELSEWHERE_FEATURE)) return;
-    for (const k of keys) if (onScreen.includes(k) && seenTarget(k) && !told.has(k)) held.add(k);
-    if (held.size === 0 || heldTimer !== null) return;
-    if (isTauri() || hostReportsIdle()) heldTimer = setInterval(recheckHeld, HELD_RECHECK_MS);
-}
-
-/** Forget what was held (said, off screen, a new socket, a sign-out). */
-function dropHeld(): void {
-    held.clear();
-    if (heldTimer !== null) {
-        clearInterval(heldTimer);
-        heldTimer = null;
+function trim(s: Set<string> | Map<string, number>): void {
+    while (s.size > MAX_TOLD) {
+        const oldest = s.keys().next().value;
+        if (oldest === undefined) break;
+        s.delete(oldest);
     }
 }
 
-/** Is somebody there now? Then say what was held that is still on screen,
- *  in front of them, and not told already. One probe at a time. */
-function recheckHeld(): void {
-    for (const k of held) if (!onScreen.includes(k) || told.has(k)) held.delete(k);
-    if (held.size === 0) {
-        dropHeld();
-        return;
-    }
-    if (heldProbeOut || !personIsLooking()) return;
-    heldProbeOut = true;
-    const at = epoch;
-    void personRecentlyActive().then((active) => {
-        heldProbeOut = false;
-        if (!active || at !== epoch || !personIsLooking()) return;
-        const keys = [...held];
-        dropHeld();
-        for (const k of keys) if (onScreen.includes(k)) reportConversationSeen(k);
-    });
-}
-
-/**
- * Conversation `key` is in front of the person on this device: tell the
- * account's other devices, unless this socket has told them already and
- * nothing has arrived in it since. Never while an embedding host says the app
- * is not on screen: the callers ask the page's own focus, which such a host
- * keeps true while it is hidden. Says whether it sent.
- */
-export function reportConversationSeen(key: string): boolean {
-    if (!socket || !socket.hasServerFeature(READ_ELSEWHERE_FEATURE)) return false;
-    if (hostSaysForeground() === false) return false;
+/** Tell the current socket's server, unless it has been told already. */
+function tell(key: string): boolean {
     const target = seenTarget(key);
-    if (!target || told.has(key)) return false;
+    if (!target || !socket || !socket.hasServerFeature(READ_ELSEWHERE_FEATURE)) return false;
+    if (told.has(key)) return false;
     if (!socket.send({ type: 'ConversationSeen', payload: target })) return false;
     told.add(key);
-    held.delete(key);
-    while (told.size > MAX_TOLD) {
-        const oldest = told.values().next().value;
-        if (oldest === undefined) break;
-        told.delete(oldest);
-    }
+    trim(told);
     return true;
+}
+
+/**
+ * This device marked conversation `key` read (api/conversationReads.ts, and
+ * only there): tell the account's other devices, unless this socket has told
+ * them already and nothing has arrived in it since. Never while an embedding
+ * host says the app is not on screen (a hidden Steam view keeps the page's
+ * focus). Says whether it sent now; a read that could not go now is told
+ * over the next confirmed socket within REPLAY_WINDOW_MS.
+ */
+export function reportConversationSeen(key: string): boolean {
+    if (!seenTarget(key) || hostSaysForeground() === false) return false;
+    recent.delete(key);
+    recent.set(key, Date.now());
+    trim(recent);
+    return tell(key);
 }
 
 /**
  * Something that may notify arrived in conversation `key`, from somebody
  * else (desktopNotify's `notifyNewMessage`): another device may be showing a
- * notification for it now, so the next sighting here is news again. In the
- * conversation on screen with the window in front, that sighting is now,
- * if somebody is at the device (`reportIfSomebodyIsThere`).
+ * notification for it now, so the next read here is news again, and a read
+ * from before it covers it no longer (it is not told again on a new socket).
  */
 export function noteConversationActivity(key: string): void {
     told.delete(key);
-    if (!onScreen.includes(key) || !personIsLooking()) return;
-    liveKeys.add(key);
-    if (liveTimer !== null) return;
-    liveTimer = setTimeout(() => {
-        liveTimer = null;
-        const keys = [...liveKeys];
-        liveKeys.clear();
-        // Still in front of the person, still on screen, somebody there: seen.
-        reportIfSomebodyIsThere(keys);
-    }, LIVE_SEEN_DELAY_MS);
+    recent.delete(key);
 }
 
-/** The conversations Chat has on screen (its notification keys). */
-export function setConversationsOnScreen(keys: readonly string[]): void {
-    onScreen = [...keys];
-    // What was held and is no longer on screen is not said (Chat says what
-    // replaced it).
-    for (const k of held) if (!onScreen.includes(k)) held.delete(k);
-    if (held.size === 0) dropHeld();
-}
-
-/** A new socket (its ServerFeatures), or a sign-out: nothing is told yet. */
+/** A sign-out (and every test): nothing is told, nothing remembered. */
 export function resetReadElsewhere(): void {
-    epoch++;
     told.clear();
-    liveKeys.clear();
-    dropHeld();
-    heldProbeOut = false;
-    if (liveTimer !== null) {
-        clearTimeout(liveTimer);
-        liveTimer = null;
-    }
+    recent.clear();
 }
 
 /**
  * Say and listen over `sock` (the app's wsClient): the account's other
- * devices' reads, and every new socket starting from "nothing told". `onRead`
- * gets each frame parsed (and nothing for a frame that does not parse).
- * Returns the stop function. One per signed-in session (Chat).
+ * devices' reads, and every new socket starting from "nothing told" with the
+ * reads of the last REPLAY_WINDOW_MS told over it. `onRead` gets each frame
+ * parsed (and nothing for a frame that does not parse). Returns the stop
+ * function. One per signed-in session (Chat).
  */
 export function startReadElsewhere(sock: ReadElsewhereSocket, onRead: (read: ConversationRead) => void): () => void {
     socket = sock;
-    startedAtMs = Date.now();
-    lastPageInputMs = null;
-    if (!pageInputListened && typeof window !== 'undefined') {
-        for (const ev of PAGE_INPUT_EVENTS) window.addEventListener(ev, onPageInput, PAGE_INPUT_OPTS);
-        document.addEventListener('visibilitychange', onPageShown);
-        pageInputListened = true;
-    }
     const onFeatures = () => {
-        resetReadElsewhere();
         // A new socket, its server just confirmed (wsClient latches the
-        // features before it hands the frame on). Nothing was told over it,
-        // and a sighting made while there was none (the app opened, or came
-        // back, onto the conversation that notified while it reconnected) or
-        // over a socket that died with the frame went nowhere: what is in
-        // front of the person now is told now, if somebody is there (not a
-        // network blip in an empty room). Chat says it again only on a
-        // switch, a focus or a return to the window.
-        reportIfSomebodyIsThere(onScreen);
+        // features before it hands the frame on). Nothing was told over it;
+        // a read made while there was none, or over a socket that died with
+        // the frame, went nowhere. Told now if it is recent and nothing has
+        // arrived in it since (a stale read would close another device's
+        // notification for something this one never had).
+        told.clear();
+        const now = Date.now();
+        for (const [key, at] of [...recent]) {
+            if (now - at > REPLAY_WINDOW_MS) recent.delete(key);
+            else tell(key);
+        }
     };
     const onFrame = (msg: { payload?: unknown }) => {
         const read = parseConversationRead(msg.payload);
@@ -392,16 +202,7 @@ export function startReadElsewhere(sock: ReadElsewhereSocket, onRead: (read: Con
     return () => {
         sock.off('ServerFeatures', onFeatures);
         sock.off('ConversationRead', onFrame);
-        if (socket === sock) {
-            socket = null;
-            if (pageInputListened && typeof window !== 'undefined') {
-                for (const ev of PAGE_INPUT_EVENTS) window.removeEventListener(ev, onPageInput, PAGE_INPUT_OPTS);
-                document.removeEventListener('visibilitychange', onPageShown);
-            }
-            pageInputListened = false;
-            lastPageInputMs = null;
-        }
+        if (socket === sock) socket = null;
         resetReadElsewhere();
-        onScreen = [];
     };
 }

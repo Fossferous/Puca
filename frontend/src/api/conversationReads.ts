@@ -1,0 +1,268 @@
+/**
+ * When THIS device has read a conversation (docs/USER_GUIDE.md, *Read on
+ * another device*; docs/SECURITY_MODEL.md, *Read on another device*).
+ *
+ * ONE RULE FOR TWO THINGS. Chat's own read mark (a channel's read cursor and
+ * its badge: `ReadView.markRead`) and the sighting the account's other devices
+ * hear (api/readElsewhere.ts `reportConversationSeen`, which takes that
+ * conversation's notification off them) are made together, here, by the same
+ * rule and at the same moments. "Read on another device" means "that device
+ * marked it read", never a separate guess about whether somebody looked.
+ *
+ * THE RULE. A conversation counts as read here only while ALL of these hold:
+ *  - the page is shown (document.visibilityState is 'visible');
+ *  - the app is in front of its person (`personIsLooking`): an embedding
+ *    host's answer where it gives one (a hidden Steam browser view keeps
+ *    document.hasFocus() true), otherwise the window focused on a desktop and
+ *    the app in front on a phone (platform.ts appIsForeground);
+ *  - the desktop is not locked (the shell's `system-suspend-or-lock` with
+ *    reason "lock", until `system-session-unlock`, session_events.rs; input in
+ *    the page also ends it, since none can reach the page behind a lock);
+ *  - its messages are what the chat shows (`ReadView.listSeen`, Chat's
+ *    messageListSeen, `messageListSeenFrom`): not the voice, stream or
+ *    checklist views, Notes, Friends/Tasks or Devices over it, another of a
+ *    phone's panels in its place, or a dialog over it (Settings, profile
+ *    settings, Server Settings and the others Chat lists);
+ *  - the list is at its end, where new messages land (`ReadView.atBottom`,
+ *    within Chat's AT_BOTTOM_SLOP): a reader scrolled up has not reached them;
+ *  - somebody used this window in the last SEEN_INPUT_SECS: a press, a key,
+ *    the wheel or a touch IN it, the window brought to the front or shown,
+ *    a message sent, or the app opened in front of them. Not a pointer
+ *    passing over the window, not input anywhere else on the PC (the mouse on
+ *    another monitor), and not a focus kept from before they left. A window
+ *    in front of an empty room is not a person: the desktop left focused on a
+ *    DM in an unlocked room would otherwise take every message's notification
+ *    off the phone as it buzzed.
+ *
+ * THE MOMENTS, and no others: the conversation's history loaded on opening
+ * it ('opened'); the window back in front ('returned', Chat's focus and
+ * visibility listener); the person sent in it ('sent'); a message arrived in
+ * it, ARRIVAL_SETTLE_MS later and once per burst (`arrived`). Refused at one
+ * of those, the open conversation is remembered as unread here, and read at
+ * the next thing the person does that may have put it in front of them
+ * (`retry`): input in the page, the list uncovered (a dialog or Notes
+ * closed), or scrolled to its end. Nothing is polled, nothing waits on a
+ * probe, and a conversation left is forgotten.
+ *
+ * Chat starts one per signed-in session (`startConversationReader`) and stops
+ * it at sign-out. Púca Notes never reaches this module.
+ */
+import { hostSaysForeground } from './embedHost';
+import { appIsForeground, isTauri } from './platform';
+import { reportConversationSeen } from './readElsewhere';
+
+/** Input this recent says somebody is at this window: the quiet after which
+ *  a device tells its server its person is inactive (activityReporter.ts
+ *  REPORT_AFTER_SECS: "a pause to read a message is not a transition"). */
+export const SEEN_INPUT_SECS = 60;
+
+/** A message that arrives in the open conversation is read this long after
+ *  the last of a burst: one read mark for a burst, and the re-check at that
+ *  moment drops it if the person has gone (Chat's live debounce). */
+export const ARRIVAL_SETTLE_MS = 1500;
+
+/** The shell's events (frontend/src-tauri/src/session_events.rs). */
+export const LOCK_EVENT = 'system-suspend-or-lock';
+export const UNLOCK_EVENT = 'system-session-unlock';
+
+/** Input IN the page that says somebody is using it. Not pointermove: a
+ *  cursor crossing the window on its way to another one is nobody reading. */
+export const PAGE_INPUT_EVENTS = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
+const PAGE_INPUT_OPTS: AddEventListenerOptions = { capture: true, passive: true };
+
+/** The conversation the chat has open. */
+export interface OpenConversation {
+    /** Its notification key (api/notifyGroups.ts): 'chan:<server>:<channel>'
+     *  for a channel, 'dm:<conversation>' for a DM. */
+    key: string;
+    /** The channel's id; null for a DM (which keeps no read cursor). */
+    channelId: number | null;
+}
+
+/** What the rule needs of Chat, read at the moment it is asked. */
+export interface ReadView {
+    /** The open conversation, or null (a collection, the home dashboard). */
+    open(): OpenConversation | null;
+    /** Its messages are what the chat shows, nothing over them. */
+    listSeen(): boolean;
+    /** The list is at its end. */
+    atBottom(): boolean;
+    /** Chat's own read mark: a channel's cursor and badge (nothing for a DM). */
+    markRead(conversation: OpenConversation): void;
+}
+
+/** What covers or replaces the message list in Chat. */
+export interface ChatScreen {
+    /** The shared scroller holds the message list (Chat's showingMessageList:
+     *  chat mode, not the All checklists board, a voice room or a checklist
+     *  channel). */
+    showingMessageList: boolean;
+    /** Púca Notes over the chat (desktop). */
+    notesOnScreen: boolean;
+    /** The Friends / Tasks dashboard in the chat's place. */
+    friendsPanel: boolean;
+    /** My Devices in the chat's place. */
+    devicesView: boolean;
+    /** A phone showing another of its panels (servers, channels, members). */
+    phonePanelElsewhere: boolean;
+    /** A dialog over the chat (Settings, profile settings, Server Settings,
+     *  an invite, a report, forwarding, …). */
+    dialogOverChat: boolean;
+}
+
+/** Are the open conversation's messages what the chat shows? Chat's
+ *  messageListSeen: everything that reads "it arrived on screen, so it is
+ *  read" asks this. */
+export function messageListSeenFrom(s: ChatScreen): boolean {
+    return s.showingMessageList && !s.notesOnScreen && !s.friendsPanel && !s.devicesView
+        && !s.phonePanelElsewhere && !s.dialogOverChat;
+}
+
+/**
+ * Is this device's window in front of its person? An embedding host's answer
+ * where it gives one (embedHost.ts hostSaysForeground: a hidden Steam browser
+ * view keeps document.hasFocus() true), else the page's own
+ * (platform.ts appIsForeground), as desktopNotify decides a notification.
+ */
+export function personIsLooking(): boolean {
+    return hostSaysForeground() ?? appIsForeground();
+}
+
+/** The page shown and in front of its person. */
+function shownInFront(): boolean {
+    if (typeof document === 'undefined') return false;
+    return document.visibilityState === 'visible' && personIsLooking();
+}
+
+export type ReadMoment = 'opened' | 'returned' | 'sent';
+
+export interface ConversationReader {
+    /** A moment the open conversation may have been read (see the header).
+     *  Reads it if the rule holds, else remembers it is unread here. Says
+     *  whether it read. 'returned' and 'sent' are the person's own doing and
+     *  count as somebody being there. */
+    read(moment: ReadMoment): boolean;
+    /** A message arrived in conversation `key`: read ARRIVAL_SETTLE_MS after
+     *  the last of a burst, if it is still the open one and the rule holds. */
+    arrived(key: string): void;
+    /** The person did something that may have put the unread messages in
+     *  front of them (the list uncovered, scrolled to its end): read what was
+     *  refused, if the rule holds now. Nothing when nothing was refused. */
+    retry(): void;
+    /** Is the open conversation caught up here: the rule holds but for the
+     *  person (whose quiet alone leaves nothing unread) and nothing in it was
+     *  refused since its last read. The unread poll keeps its badge at zero
+     *  only then. */
+    caughtUp(): boolean;
+    /** Sign-out: no listener, timer or remembered conversation is left. */
+    stop(): void;
+}
+
+/** One per signed-in session (Chat). */
+export function startConversationReader(view: ReadView): ConversationReader {
+    let stopped = false;
+    /** When somebody last used this window (Date.now() ms). */
+    let presenceMs = shownInFront() ? Date.now() : Number.NEGATIVE_INFINITY;
+    let locked = false;
+    /** The open conversation's key when a read of it was refused. */
+    let pending: string | null = null;
+    let arrivalTimer: ReturnType<typeof setTimeout> | null = null;
+    let arrivalKey: string | null = null;
+    const unlisten: (() => void)[] = [];
+
+    /** The open conversation, if everything but the person holds. */
+    const readable = (): OpenConversation | null => {
+        if (locked || !shownInFront()) return null;
+        const conv = view.open();
+        if (!conv || !view.listSeen() || !view.atBottom()) return null;
+        return conv;
+    };
+
+    const attempt = (personsOwn: boolean): boolean => {
+        if (stopped) return false;
+        const now = Date.now();
+        if (personsOwn && !locked && shownInFront()) presenceMs = now;
+        const conv = readable();
+        if (!conv || now - presenceMs >= SEEN_INPUT_SECS * 1000) {
+            pending = view.open()?.key ?? null;
+            return false;
+        }
+        pending = null;
+        view.markRead(conv);
+        reportConversationSeen(conv.key);
+        return true;
+    };
+
+    const retry = () => {
+        if (stopped || pending === null) return;
+        if (view.open()?.key !== pending) {
+            pending = null; // left: what was refused there is that one's to read
+            return;
+        }
+        attempt(false);
+    };
+
+    const onInput = () => {
+        presenceMs = Date.now();
+        locked = false; // nothing reaches the page behind a lock screen
+        retry();
+    };
+    if (typeof window !== 'undefined') {
+        for (const ev of PAGE_INPUT_EVENTS) window.addEventListener(ev, onInput, PAGE_INPUT_OPTS);
+        unlisten.push(() => {
+            for (const ev of PAGE_INPUT_EVENTS) window.removeEventListener(ev, onInput, PAGE_INPUT_OPTS);
+        });
+    }
+    if (isTauri()) {
+        void (async () => {
+            try {
+                const { listen } = await import('@tauri-apps/api/event');
+                const offLock = await listen<{ reason?: string }>(LOCK_EVENT, (e) => {
+                    // A suspend or a lock: whoever was here before it is not
+                    // known to be here after it.
+                    presenceMs = Number.NEGATIVE_INFINITY;
+                    if (e?.payload?.reason === 'lock') locked = true;
+                });
+                const offUnlock = await listen(UNLOCK_EVENT, () => { locked = false; });
+                if (stopped) { safeOff(offLock); safeOff(offUnlock); } else unlisten.push(offLock, offUnlock);
+            } catch {
+                // An older shell or no event API: input in the page still counts.
+            }
+        })();
+    }
+
+    return {
+        read: (moment) => attempt(moment === 'returned' || moment === 'sent'),
+        arrived: (key) => {
+            if (stopped) return;
+            arrivalKey = key;
+            if (arrivalTimer !== null) clearTimeout(arrivalTimer);
+            arrivalTimer = setTimeout(() => {
+                arrivalTimer = null;
+                if (view.open()?.key !== arrivalKey) return;
+                attempt(false);
+            }, ARRIVAL_SETTLE_MS);
+        },
+        retry,
+        caughtUp: () => {
+            const conv = readable();
+            return conv !== null && pending !== conv.key;
+        },
+        stop: () => {
+            stopped = true;
+            pending = null;
+            arrivalKey = null;
+            if (arrivalTimer !== null) clearTimeout(arrivalTimer);
+            arrivalTimer = null;
+            for (const off of unlisten.splice(0)) safeOff(off);
+        },
+    };
+}
+
+/** Run an unlisten. Tauri's is async: a shell already gone rejects, and a
+ *  sign-out must not leave that unhandled. */
+function safeOff(off: () => void): void {
+    try {
+        void Promise.resolve(off() as unknown).catch(() => undefined);
+    } catch { /* gone already */ }
+}
