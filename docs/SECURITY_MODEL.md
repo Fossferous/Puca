@@ -772,7 +772,13 @@ conversation on screen and its window in front tells your server which one it is
   the app runs inside another program that hides it (Púca for Steam Deck keeps it in a
   hidden Steam browser view, which reports focus all the time): there the host's answer
   to "is Púca on screen?" decides (docs/EMBEDDING.md, `isForeground`), so a game in
-  front of you takes nothing off your phone.
+  front of you takes nothing off your phone. And a window in front of an empty room is
+  not you: what nobody asked for (a message arriving in the conversation on screen, a
+  connection coming back) is reported only if the device was used in the last minute,
+  by the desktop app's system-wide idle time (the one number idle presence reads,
+  nothing of what was typed), an embedding host's `idleSeconds`, or, with neither,
+  input in the page. Switching to a conversation or coming back to the window is
+  reported at once.
 - **What your server learns** is when one of your devices had a channel or a DM in
   front of you. For a channel it largely knew already (the read marker moves with it);
   for a DM it saw the conversation's history being fetched when you opened it, and now

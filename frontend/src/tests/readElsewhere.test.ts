@@ -27,6 +27,10 @@ const env = vi.hoisted(() => ({
     mobile: false,
     mobileNative: false,
     foreground: false,
+    /** What the desktop shell's `get_idle_seconds` answers (OS-wide input;
+     *  null: the shell's -1 of a desktop with no probe, as the mock's other
+     *  commands answer). */
+    osIdle: null as number | null,
     invokes: [] as { cmd: string; args: Record<string, unknown> | undefined }[],
     androidCleared: [] as (string | undefined)[],
     features: new Set<string>(),
@@ -60,7 +64,7 @@ const fakeSocket = {
 vi.mock('@tauri-apps/api/core', () => ({
     invoke: async (cmd: string, args?: Record<string, unknown>) => {
         env.invokes.push({ cmd, args });
-        return null;
+        return cmd === 'get_idle_seconds' ? env.osIdle ?? -1 : null;
     },
 }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => { } }));
@@ -72,13 +76,26 @@ const embed = await import('../api/embedHost');
 await import('@tauri-apps/api/core');
 
 /** An embedding host (docs/EMBEDDING.md), declared as Púca for Steam Deck
- *  declares one: its answer to "is the app on screen?". */
-const host = { foreground: false };
-function declareHost() {
+ *  declares one: its answer to "is the app on screen?", and (`withIdle`)
+ *  how long since the Deck's own controls were used. */
+const host = { foreground: false, idle: null as number | null | 'throws' };
+function declareHost(withIdle = false) {
     (window as unknown as Record<string, unknown>).__PUCA_EMBED_HOST__ = {
         apiVersion: embed.EMBED_API_VERSION, name: 'Test host', isForeground: () => host.foreground,
+        ...(withIdle ? {
+            idleSeconds: () => {
+                if (host.idle === 'throws') throw new Error('no answer');
+                return host.idle;
+            },
+        } : {}),
     };
     embed.resetEmbedHostForTest();
+}
+
+/** What a timer's callback started (a probe asked of the shell or the
+ *  host), run to its end; fake timers leave promises alone. */
+async function flush() {
+    for (let i = 0; i < 50; i++) await Promise.resolve();
 }
 
 async function settle() {
@@ -164,6 +181,9 @@ beforeEach(async () => {
     env.mobile = false;
     env.mobileNative = false;
     env.foreground = false;
+    env.osIdle = null;
+    host.foreground = false;
+    host.idle = null;
     env.invokes = [];
     env.androidCleared = [];
     env.features = new Set(['read_elsewhere']);
@@ -265,7 +285,7 @@ describe('saying so: a conversation seen here', () => {
         expect(env.sent).toHaveLength(2);
     });
 
-    it('a message arriving in the conversation on screen, window in front, is said seen a moment later', () => {
+    it('a message arriving in the conversation on screen, window in front, is said seen a moment later', async () => {
         vi.useFakeTimers();
         re.setConversationsOnScreen(['chan:srv-1:42', 'join:srv-1']);
         notify.seeConversation('chan:srv-1:42');
@@ -274,26 +294,30 @@ describe('saying so: a conversation seen here', () => {
         channelMessage(42, 'm1', 'srv-1');
         channelMessage(42, 'm2', 'srv-1');
         expect(env.sent).toEqual([]);
-        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
         expect(env.sent).toEqual([fixture.seen_channel]);
 
         // CONTROLS: a conversation not on screen, and the window not in front.
         channelMessage(43, 'm3', 'srv-1');
-        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
         expect(env.sent).toHaveLength(1);
         env.foreground = false;
         channelMessage(42, 'm4', 'srv-1');
-        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
         expect(env.sent).toHaveLength(1);
         // Gone to the background before the moment came: not seen.
         env.foreground = true;
         channelMessage(42, 'm5', 'srv-1');
         env.foreground = false;
-        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
         expect(env.sent).toHaveLength(1);
     });
 
-    it('an embedding host that says the app is not on screen is believed over the page\'s own focus (Púca for Steam Deck)', () => {
+    it('an embedding host that says the app is not on screen is believed over the page\'s own focus (Púca for Steam Deck)', async () => {
         vi.useFakeTimers();
         // A hidden Steam browser view: document.hasFocus() is true all the
         // time (docs/EMBEDDING.md, isForeground), and the host says hidden.
@@ -303,18 +327,21 @@ describe('saying so: a conversation seen here', () => {
         re.setConversationsOnScreen(['chan:srv-1:42', 'dm:conv-1', 'join:srv-1']);
         channelMessage(42, 'm1', 'srv-1');
         dmMessage('conv-1', 'd1');
-        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
         // Chat's own sightings (a switch, a focus) and a new socket's.
         notify.seeConversation('chan:srv-1:42');
         notify.seeConversation('dm:conv-1');
         deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
         expect(env.sent).toEqual([]);
 
         // CONTROL: the host says it is on screen, and the same is said seen.
         host.foreground = true;
         channelMessage(42, 'm2', 'srv-1');
-        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
         expect(env.sent).toEqual([fixture.seen_channel]);
         notify.seeConversation('dm:conv-1');
         expect(env.sent).toEqual([fixture.seen_channel, fixture.seen_dm]);
@@ -322,11 +349,12 @@ describe('saying so: a conversation seen here', () => {
         delete (window as unknown as Record<string, unknown>).__PUCA_EMBED_HOST__;
         embed.resetEmbedHostForTest();
         channelMessage(42, 'm3', 'srv-1');
-        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
         expect(env.sent).toHaveLength(3);
     });
 
-    it('what is in front of the person when a new socket is confirmed is said seen over it: a sighting the old one lost is not lost', () => {
+    it('what is in front of the person when a new socket is confirmed is said seen over it: a sighting the old one lost is not lost', async () => {
         re.setConversationsOnScreen(['dm:conv-1', 'join:srv-1']);
         env.foreground = true;
         // Reconnecting (the phone app opened onto the DM that notified): this
@@ -336,10 +364,12 @@ describe('saying so: a conversation seen here', () => {
         expect(env.sent).toEqual([]);
         env.features = new Set(['read_elsewhere']);
         deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        await flush();
         expect(env.sent).toEqual([fixture.seen_dm]);
         // A socket that still read OPEN while it died took the frame with it:
         // the next one is told again.
         deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        await flush();
         expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
 
         // CONTROLS: not in front of the person when it is confirmed, and a
@@ -349,12 +379,145 @@ describe('saying so: a conversation seen here', () => {
         env.foreground = true;
         env.features = new Set();
         deliver('ServerFeatures', { features: [] });
+        await flush();
         expect(env.sent).toHaveLength(2);
         // Nor once Chat has nothing on screen.
         env.features = new Set(['read_elsewhere']);
         re.setConversationsOnScreen([]);
         deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        await flush();
         expect(env.sent).toHaveLength(2);
+    });
+
+    // What nobody asked for (a message arriving, a socket coming back) is
+    // said seen only if somebody has used this device lately: a window in
+    // front of an empty room is not a person. The bug: the desktop app left
+    // focused on a DM in an unlocked, empty room took every message's
+    // notification off the phone 1.5 s after it buzzed, and a network blip
+    // did it again.
+    it('a desktop left alone with the app in front says nothing seen by itself: nobody has touched the PC', async () => {
+        vi.useFakeTimers();
+        re.setConversationsOnScreen(['dm:conv-1', 'join:srv-1']);
+        env.foreground = true;
+        env.osIdle = 3600;
+        dmMessage('conv-1', 'd1');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        // A network blip: a new socket is confirmed with the DM still on screen.
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        await flush();
+        expect(env.sent).toEqual([]);
+        expect(env.invokes.filter(c => c.cmd === 'get_idle_seconds')).toHaveLength(2);
+        // At the line: still nobody.
+        env.osIdle = 60;
+        dmMessage('conv-1', 'd2');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        expect(env.sent).toEqual([]);
+
+        // CONTROL: the PC used a moment ago (a key, the mouse, anywhere on
+        // it), and the same is said seen, both ways.
+        env.osIdle = 3;
+        dmMessage('conv-1', 'd3');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        expect(env.sent).toEqual([fixture.seen_dm]);
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        await flush();
+        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
+        // Chat's own sightings (a switch, a click into the window: the
+        // person's own doing) are not held to it.
+        env.osIdle = 3600;
+        notify.seeConversation('chan:srv-1:42');
+        expect(env.sent.at(-1)).toEqual(fixture.seen_channel);
+    });
+
+    it('without an OS-wide probe (the web app, Android), input in the page says somebody is there, and so does opening it', async () => {
+        env.tauri = false;
+        vi.useFakeTimers();
+        re.setConversationsOnScreen(['dm:conv-1']);
+        env.foreground = true;
+        // Just opened (onto the DM that notified, say): that was somebody.
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        await flush();
+        expect(env.sent).toEqual([fixture.seen_dm]);
+        // A minute and more with nothing touched in the page.
+        vi.advanceTimersByTime(61_000);
+        dmMessage('conv-1', 'd1');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        await flush();
+        expect(env.sent).toEqual([fixture.seen_dm]);
+        // CONTROL: a key pressed in the page, and a tap.
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+        dmMessage('conv-1', 'd2');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
+        vi.advanceTimersByTime(61_000);
+        window.dispatchEvent(new Event('pointerdown'));
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        await flush();
+        expect(env.sent).toHaveLength(3);
+        // The page brought back on screen (a phone's app opened from its
+        // notification, which the page never sees as input): somebody did
+        // that. CONTROL: the page going to the background is nobody.
+        const shownAs = (state: DocumentVisibilityState) => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+            document.dispatchEvent(new Event('visibilitychange'));
+        };
+        vi.advanceTimersByTime(61_000);
+        shownAs('hidden');
+        dmMessage('conv-1', 'd3');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        expect(env.sent).toHaveLength(3);
+        shownAs('visible');
+        dmMessage('conv-1', 'd4');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        delete (document as { visibilityState?: unknown }).visibilityState;
+        expect(env.sent).toHaveLength(4);
+        // And once Chat has gone (a sign-out), input is no longer listened for.
+        stopListening?.();
+        stopListening = null;
+        expect(re.pageInputListenedForTest()).toBe(false);
+    });
+
+    it("an embedding host's idle time is believed where it gives one (Púca for Steam Deck: the Deck's own controls)", async () => {
+        env.tauri = false;
+        vi.useFakeTimers();
+        host.foreground = true;
+        host.idle = 3600;
+        declareHost(true);
+        env.foreground = true;
+        re.setConversationsOnScreen(['chan:srv-1:42']);
+        channelMessage(42, 'm1', 'srv-1');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        await flush();
+        // A host that cannot answer: nothing is said either (a notification
+        // kept is the lesser mistake).
+        host.idle = 'throws';
+        channelMessage(42, 'm2', 'srv-1');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        expect(env.sent).toEqual([]);
+        // CONTROL: the Deck's controls used a moment ago.
+        host.idle = 2;
+        channelMessage(42, 'm3', 'srv-1');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        expect(env.sent).toEqual([fixture.seen_channel]);
+        // CONTROL: input in the full view counts beside the host's.
+        host.idle = 3600;
+        window.dispatchEvent(new Event('touchstart'));
+        channelMessage(42, 'm4', 'srv-1');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        expect(env.sent).toEqual([fixture.seen_channel, fixture.seen_channel]);
     });
 });
 

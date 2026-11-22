@@ -13,9 +13,10 @@
  *    by id, a DM by conversation id. Once per conversation per socket until
  *    something new arrives in it (`noteConversationActivity`): a focus, a
  *    blur and a focus again say nothing new. A message that arrives in the
- *    conversation on screen while the window is in front is seen too, and
- *    said a moment later (LIVE_SEEN_DELAY_MS), so the phone's notification for
- *    a conversation going on at the desk goes as it comes.
+ *    conversation on screen while the window is in front, with somebody at
+ *    the device, is seen too, and said a moment later (LIVE_SEEN_DELAY_MS),
+ *    so the phone's notification for a conversation going on at the desk
+ *    goes as it comes.
  *  - HEARING IT. `ConversationRead` from the server (another device of this
  *    account saw a conversation, or marked a whole server read) is parsed
  *    here (`parseConversationRead`) and carried out by desktopNotify
@@ -27,6 +28,19 @@
  * browser view reports document.hasFocus() true all the time, and saying
  * "seen" from it would take the account's other notifications away for
  * messages nobody saw (`personIsLooking`).
+ *
+ * AND SOMEBODY IS THERE, for what nobody asked for: a message arriving in
+ * the conversation on screen, and a new socket coming back with one on
+ * screen. A window in front of an empty room is not a person: the desktop
+ * app left focused on a DM in an unlocked room took every message's
+ * notification off the phone a moment after it buzzed. So those are said
+ * only after input in the last SEEN_INPUT_SECS (`personRecentlyActive`): the
+ * desktop's OS-wide probe (get_idle_seconds, what idle presence reads), an
+ * embedding host's idleSeconds beside input in the page, and with neither
+ * (the web app, Android) input in the page, opening it or bringing it back
+ * on screen counting. Chat's own
+ * sightings (a switch, a return to the window) are the person's own doing
+ * and are not held to it.
  *
  * Never sent unless THIS socket's server confirmed `read_elsewhere` in
  * ServerFeatures (an older server answers an unknown frame with an Error,
@@ -41,8 +55,9 @@
  * touch the socket (notesNoSocket.test.ts). Until Chat starts it, saying so
  * is a no-op.
  */
-import { hostSaysForeground } from './embedHost';
-import { appIsForeground } from './platform';
+import { hostIdleSeconds, hostReportsIdle, hostSaysForeground } from './embedHost';
+import { appIsForeground, isTauri } from './platform';
+import { combineHostIdle } from '../utils/afkIdle';
 
 /** What this module needs of the socket client (api/websocket.ts wsClient). */
 export interface ReadElsewhereSocket {
@@ -61,6 +76,11 @@ export const READ_ELSEWHERE_FEATURE = 'read_elsewhere';
 /** A message that arrives in the conversation on screen is said seen this
  *  long after it, once for a burst: about the time it takes to be read. */
 export const LIVE_SEEN_DELAY_MS = 1500;
+
+/** Input this recent says somebody is at this device: the quiet after which
+ *  a device tells its server its person is inactive (activityReporter.ts
+ *  REPORT_AFTER_SECS: "a pause to read a message is not a transition"). */
+export const SEEN_INPUT_SECS = 60;
 
 /** At most this many conversations are remembered as told on one socket. */
 const MAX_TOLD = 500;
@@ -126,12 +146,78 @@ export function personIsLooking(): boolean {
     return hostSaysForeground() ?? appIsForeground();
 }
 
+/** Input in the page since Chat started this (Date.now() ms; null: none),
+ *  and the page coming back on screen (a phone's app brought to the front:
+ *  the person did that, often from a notification, which the page never
+ *  sees as input). A window's focus alone is not counted: it can come with
+ *  nobody there (the window in front of it closing). */
+let lastPageInputMs: number | null = null;
+/** When Chat started this: opening the app, where nothing better can tell. */
+let startedAtMs = 0;
+const PAGE_INPUT_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const;
+const PAGE_INPUT_OPTS: AddEventListenerOptions = { capture: true, passive: true };
+const onPageInput = () => { lastPageInputMs = Date.now(); };
+const onPageShown = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') onPageInput();
+};
+let pageInputListened = false;
+
+/**
+ * Has somebody used this device in the last SEEN_INPUT_SECS? The desktop app
+ * asks the system (get_idle_seconds: OS-wide, what idle presence reads, so
+ * the app opening or relaunching by itself is no input); an embedding host
+ * that says (docs/EMBEDDING.md, idleSeconds: Púca for Steam Deck reads the
+ * Deck's own controls) is asked, input in the page beside it; with neither
+ * (the web app, Android, a desktop whose system cannot say) it is input in
+ * the page, opening the app or bringing it back on screen counting. A probe
+ * that fails says no: a
+ * notification left up on another device is the lesser mistake.
+ */
+export async function personRecentlyActive(): Promise<boolean> {
+    let probed: number | null = null;
+    try {
+        if (!isTauri() && hostReportsIdle()) {
+            probed = combineHostIdle(await hostIdleSeconds(), lastPageInputMs, Date.now());
+        } else if (isTauri()) {
+            const { invoke } = await import('@tauri-apps/api/core');
+            const secs = await invoke<number>('get_idle_seconds');
+            probed = typeof secs === 'number' && Number.isFinite(secs) && secs >= 0 ? secs : null;
+        }
+    } catch {
+        return false;
+    }
+    if (probed !== null) return probed < SEEN_INPUT_SECS;
+    const since = Math.max(lastPageInputMs ?? 0, startedAtMs);
+    return (Date.now() - since) / 1000 < SEEN_INPUT_SECS;
+}
+
+/** Whether input in the page is being listened for (tests). */
+export function pageInputListenedForTest(): boolean {
+    return pageInputListened;
+}
+
 /** Conversations told on the CURRENT socket with nothing new in them since. */
 const told = new Set<string>();
 /** The conversations on screen right now, as Chat sees them. */
 let onScreen: readonly string[] = [];
 let liveTimer: ReturnType<typeof setTimeout> | null = null;
 const liveKeys = new Set<string>();
+/** Moves on every reset: a probe still out from before one says nothing. */
+let epoch = 0;
+
+/**
+ * Say `keys` seen if they are still on screen, in front of the person, and
+ * somebody has used this device lately (`personRecentlyActive`, asked once
+ * for all of them). For what nobody asked for: the live path, a new socket.
+ */
+function reportIfSomebodyIsThere(keys: readonly string[]): void {
+    if (keys.length === 0 || !personIsLooking()) return;
+    const at = epoch;
+    void personRecentlyActive().then((active) => {
+        if (!active || at !== epoch || !personIsLooking()) return;
+        for (const k of keys) if (onScreen.includes(k)) reportConversationSeen(k);
+    });
+}
 
 /**
  * Conversation `key` is in front of the person on this device: tell the
@@ -159,7 +245,8 @@ export function reportConversationSeen(key: string): boolean {
  * Something that may notify arrived in conversation `key`, from somebody
  * else (desktopNotify's `notifyNewMessage`): another device may be showing a
  * notification for it now, so the next sighting here is news again. In the
- * conversation on screen with the window in front, that sighting is now.
+ * conversation on screen with the window in front, that sighting is now,
+ * if somebody is at the device (`reportIfSomebodyIsThere`).
  */
 export function noteConversationActivity(key: string): void {
     told.delete(key);
@@ -170,9 +257,8 @@ export function noteConversationActivity(key: string): void {
         liveTimer = null;
         const keys = [...liveKeys];
         liveKeys.clear();
-        // Still in front of the person, still on screen: seen.
-        if (!personIsLooking()) return;
-        for (const k of keys) if (onScreen.includes(k)) reportConversationSeen(k);
+        // Still in front of the person, still on screen, somebody there: seen.
+        reportIfSomebodyIsThere(keys);
     }, LIVE_SEEN_DELAY_MS);
 }
 
@@ -183,6 +269,7 @@ export function setConversationsOnScreen(keys: readonly string[]): void {
 
 /** A new socket (its ServerFeatures), or a sign-out: nothing is told yet. */
 export function resetReadElsewhere(): void {
+    epoch++;
     told.clear();
     liveKeys.clear();
     if (liveTimer !== null) {
@@ -199,6 +286,13 @@ export function resetReadElsewhere(): void {
  */
 export function startReadElsewhere(sock: ReadElsewhereSocket, onRead: (read: ConversationRead) => void): () => void {
     socket = sock;
+    startedAtMs = Date.now();
+    lastPageInputMs = null;
+    if (!pageInputListened && typeof window !== 'undefined') {
+        for (const ev of PAGE_INPUT_EVENTS) window.addEventListener(ev, onPageInput, PAGE_INPUT_OPTS);
+        document.addEventListener('visibilitychange', onPageShown);
+        pageInputListened = true;
+    }
     const onFeatures = () => {
         resetReadElsewhere();
         // A new socket, its server just confirmed (wsClient latches the
@@ -206,10 +300,10 @@ export function startReadElsewhere(sock: ReadElsewhereSocket, onRead: (read: Con
         // and a sighting made while there was none (the app opened, or came
         // back, onto the conversation that notified while it reconnected) or
         // over a socket that died with the frame went nowhere: what is in
-        // front of the person now is told now. Chat says it again only on a
+        // front of the person now is told now, if somebody is there (not a
+        // network blip in an empty room). Chat says it again only on a
         // switch, a focus or a return to the window.
-        if (!personIsLooking()) return;
-        for (const k of onScreen) reportConversationSeen(k);
+        reportIfSomebodyIsThere(onScreen);
     };
     const onFrame = (msg: { payload?: unknown }) => {
         const read = parseConversationRead(msg.payload);
@@ -220,7 +314,15 @@ export function startReadElsewhere(sock: ReadElsewhereSocket, onRead: (read: Con
     return () => {
         sock.off('ServerFeatures', onFeatures);
         sock.off('ConversationRead', onFrame);
-        if (socket === sock) socket = null;
+        if (socket === sock) {
+            socket = null;
+            if (pageInputListened && typeof window !== 'undefined') {
+                for (const ev of PAGE_INPUT_EVENTS) window.removeEventListener(ev, onPageInput, PAGE_INPUT_OPTS);
+                document.removeEventListener('visibilitychange', onPageShown);
+            }
+            pageInputListened = false;
+            lastPageInputMs = null;
+        }
         resetReadElsewhere();
         onScreen = [];
     };

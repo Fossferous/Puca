@@ -8,10 +8,13 @@
   its unread counts catch up; **Mark as Read** on a server does the same for
   every channel of it. In the web app with **Notifications while Púca is
   closed**, a notification read elsewhere goes the next time that device is
-  notified of anything, or when you open that conversation there, and a
-  server's notification goes once all of its channels have been read, even one
-  at a time. A conversation left open in Púca for Steam Deck behind a game does
-  not count as read. Only ids travel, over your own devices' connections to
+  notified of anything within the hour, even if you opened Púca there in
+  between, or when you open that conversation there, and a server's
+  notification goes once all of its channels have been read, even one at a
+  time. A conversation left open on a device nobody has used for a minute
+  (the PC on with Púca in front and nobody at it) does not count as read when
+  messages arrive in it, nor does one left open in Púca for Steam Deck behind a
+  game. Only ids travel, over your own devices' connections to
   your server: nothing new reaches Google's, Apple's or any other push service.
   It comes with the update, and needs your server updated too. Not yet in the
   Android app while it is in the background (that needs a new APK; opening the

@@ -1642,6 +1642,12 @@ messages*.
   catch up at the same time. This needs your server to be updated as well,
   and **Group notifications by conversation** on (one notification per
   message cannot be told apart from another).
+- A conversation left open on a device nobody is using does not count as
+  read. Messages that arrive in it, or Púca reconnecting, take nothing off
+  your other devices unless that device has been used in the last minute
+  (on the PC, any key or mouse anywhere on it; on a phone or in a browser,
+  a touch, a key or the mouse in Púca). Switching to the conversation or
+  coming back to the window still counts at once.
 - People joining a server are one notification per server in the same way.
 - Muted servers and channels (including **Only @mentions**) and people you
   blocked still do not notify. The one exception, while notifications are
@@ -1671,9 +1677,10 @@ Púca is not open. Tap the switch and allow notifications when the browser asks.
   If Púca cannot reach your server at that moment, it says only **New activity
   in Púca**. Tapping a notification opens that conversation.
 - A conversation you read on another device has its notification here taken
-  away the next time this device is notified of anything, or when you open
-  that conversation in Púca here. (Nothing is sent to this device just to
-  take one away: a notification has to show something.) A server's
+  away the next time this device is notified of anything within the hour
+  (even if you opened Púca here in between), or when you open that
+  conversation in Púca here. (Nothing is sent to this device just to take
+  one away: a notification has to show something.) A server's
   notification (one per server here) goes once everything it was about has
   been read, at once or one channel at a time, there or here. If you read a
   message on another device in the moment before this one asked about it,
