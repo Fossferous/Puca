@@ -446,7 +446,8 @@ for (const [who, p] of [['Púca’s page', page], ['Púca Notes’ page', notesP
 // channel at a time adds up, at the worker's wake and on the page, in the
 // record both keep in the real IndexedDB (two reads at once included), and one
 // the server names only because the push had to show something
-// (`already_read`) goes at the next wake. CONTROLS: a server's notification
+// (`already_read`) goes at the next wake, and a new message replacing it
+// stands for its own channels alone. CONTROLS: a server's notification
 // with an unread channel stays, a read of a conversation nothing showed, or
 // of a channel a server's does not stand for, closes nothing, and an unread
 // one stays at the next wake.
@@ -603,6 +604,37 @@ for (let i = 0; i < 50; i++) {
     await new Promise((r) => setTimeout(r, 100));
 }
 ck(full.map((n) => n.tag).join(' ') === 'dm:conv-8', '... and the read of that channel closes it', full.map((n) => n.tag).join(' '));
+await closeAll();
+// And one shown only because the push had to show something REPLACED by a new
+// message in another channel of that server: the new one stands for that
+// channel alone (every channel of the one it replaces was read before it was
+// shown), so the read of it closes it. It stood for both, and stayed up for
+// good, the seen one's read having come and gone.
+apiState.answer = {
+    items: [{ tag: 'chan:srv-7', title: 'bob sent a message', body: 'New message', nav: 'server:srv-7', channels: [5], already_read: true }],
+    read: [{ tag: 'chan:srv-7', channels: [5] }],
+};
+await wake();
+await waitShown(1);
+full = await shownFull();
+ck(full.length === 1 && full[0].data?.seen === true, 'read elsewhere: (a server\'s one, marked as shown only because the push had to show something)', JSON.stringify(full));
+apiState.answer = { items: [{ tag: 'chan:srv-7', title: 'carol sent a message', body: 'New message', nav: 'server:srv-7', channels: [6] }] };
+await wake();
+for (let i = 0; i < 50; i++) {
+    if ((await shown()).some((n) => n.title === 'carol sent a message')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+full = await shownFull();
+ck(full.length === 1 && JSON.stringify(full[0].data) === JSON.stringify({ nav: 'server:srv-7', channels: [6] }),
+    'read elsewhere: a new message replacing it stands for its own channel alone', JSON.stringify(full));
+apiState.answer = { items: [{ tag: 'dm:conv-10', title: 'dave sent you a message', body: 'New message', nav: 'dm:conv-10' }], read: [{ tag: 'chan:srv-7', channels: [6] }] };
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if (full.some((n) => n.tag === 'dm:conv-10') && !full.some((n) => n.tag === 'chan:srv-7')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+ck(full.map((n) => n.tag).join(' ') === 'dm:conv-10', '... and the read of that channel closes it', full.map((n) => n.tag).join(' '));
 apiState.answer = null;
 await closeAll();
 

@@ -503,6 +503,55 @@ describe('public/sw.js — the push worker', () => {
         expect(stored(idb3, 'reads')).toBeUndefined();
     });
 
+    it("a new message replacing one shown only because the push had to show something does not stand for what that one named", async () => {
+        // The bug: the seen one's channels (read at the desk before it was
+        // shown, a read answered at that wake and never again) were carried
+        // into its successor as if unread, so the read of the new channel
+        // left it up for good.
+        const idb = makeFakeIndexedDb();
+        await seed(idb, CFG);
+        const w = loadWorker({
+            idb,
+            fetch: answeringInTurn(
+                // #general (5), seen at the desk before the worker asked.
+                {
+                    items: [{ tag: 'chan:s1', title: 'bob sent a message', body: 'New message', nav: 'server:s1', channels: [5], already_read: true }],
+                    read: [{ tag: 'chan:s1', channels: [5] }],
+                },
+                // carol in #random (6).
+                { items: [{ tag: 'chan:s1', title: 'carol sent a message', body: 'New message', nav: 'server:s1', channels: [6] }] },
+                // #random read at the desk.
+                { items: [{ tag: 'dm:c10', title: 'a', body: 'New message', nav: 'dm:c10' }], read: [{ tag: 'chan:s1', channels: [6] }] },
+            ),
+        });
+        await w.push();
+        expect(w.shown[0].options.data).toEqual({ nav: 'server:s1', channels: [5], seen: true });
+        await w.push();
+        // It replaces the seen one (never a close under it) and stands for 6 alone.
+        expect(w.live.filter(l => !l.closed).map(l => l.tag)).toEqual(['chan:s1']);
+        expect(w.shown[1].options.data).toEqual({ nav: 'server:s1', channels: [6] });
+        await w.push();
+        expect(w.live.filter(l => !l.closed).map(l => l.tag)).toEqual(['dm:c10']);
+        expect(stored(idb, 'reads')).toBeUndefined();
+
+        // CONTROL: the same one NOT marked seen (its channel unread) is still
+        // carried, and the read of 6 alone leaves it up.
+        const idb2 = makeFakeIndexedDb();
+        await seed(idb2, CFG);
+        const w2 = loadWorker({
+            idb: idb2,
+            up: [['chan:s1', { nav: 'server:s1', channels: [5] }]],
+            fetch: answeringInTurn(
+                { items: [{ tag: 'chan:s1', title: 'carol sent a message', body: 'New message', nav: 'server:s1', channels: [6] }] },
+                { items: [{ tag: 'dm:c10', title: 'a', body: 'New message', nav: 'dm:c10' }], read: [{ tag: 'chan:s1', channels: [6] }] },
+            ),
+        });
+        await w2.push();
+        expect(w2.shown[0].options.data).toEqual({ nav: 'server:s1', channels: [6, 5] });
+        await w2.push();
+        expect(w2.live.filter(l => !l.closed).map(l => l.tag).sort()).toEqual(['chan:s1', 'dm:c10']);
+    });
+
     it('forgets what was read with the subscription (410)', async () => {
         const idb = makeFakeIndexedDb();
         await seed(idb, CFG);

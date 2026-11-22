@@ -369,8 +369,9 @@ async function applyReads(reads, showing) {
  *  read is answered at this wake and never again, so a channel of it left in
  *  the list would wait for good for a read that has come and gone, and the
  *  read of the rest could never close it. With nothing unread to take over,
- *  it stands for its own, and is `seen`. Null (unknown) when either side did
- *  not say. */
+ *  it stands for its own, and is `seen`. For the same reason one it replaces
+ *  that is `seen` hands on none of its channels: every one was read before it
+ *  was shown. Null (unknown) when either side did not say. */
 async function coverage(it, readChannels) {
     if (!it.tag.startsWith('chan:') || !it.channels) return null;
     const own = it.channels.slice(0, MAX_CHANNELS);
@@ -379,6 +380,7 @@ async function coverage(it, readChannels) {
     if (read.all) return own;
     const out = new Set(it.alreadyRead ? [] : own);
     for (const prev of await shownWithTag(it.tag)) {
+        if (prev.data && prev.data.seen === true) continue;
         const pc = prev.data && Array.isArray(prev.data.channels) ? prev.data.channels : null;
         if (!pc) return null;
         for (const c of pc) if (!read.channels.has(c)) out.add(c);
