@@ -1650,10 +1650,13 @@ messages*.
     screen), and on a phone the app open, not in the background;
   - the PC is not locked;
   - the conversation's messages are what Púca shows, with nothing over them
-    or in their place: not Settings, profile settings, Server Settings or
-    another dialog, not the voice, stream or checklist view, Púca Notes, the
-    Friends or Tasks dashboard or My Devices, and on a phone not the server,
-    channel or member list;
+    or in their place: not Settings, profile settings, Server Settings, your
+    profile on a server or another dialog (one of the desktop app's own
+    questions too), not a picture opened full size, not a video, stream or
+    camera in full screen, not a remote screen you are controlling, not the
+    voice, stream or checklist view, Púca Notes, the Friends or Tasks
+    dashboard or My Devices, and on a phone not the server, channel or
+    member list;
   - the list is scrolled down to the newest messages (a little short of the
     end counts), not up reading older ones;
   - somebody has used that window in the last minute: a click, a key, the
@@ -1668,7 +1671,10 @@ messages*.
   scroll or touch in Púca, close what was over the conversation, or scroll
   down to the newest messages. So a conversation left open on a PC nobody is
   at takes nothing off your phone; it counts when you come back and use the
-  window.
+  window. After Púca's connection drops and comes back, nothing read before
+  it is told again (messages may have arrived meanwhile that this device never
+  showed): once what it missed is on screen, the open conversation is read
+  again by these same rules.
 - People joining a server are one notification per server in the same way.
 - Muted servers and channels (including **Only @mentions**) and people you
   blocked still do not notify. The one exception, while notifications are

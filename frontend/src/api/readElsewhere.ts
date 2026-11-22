@@ -23,12 +23,22 @@
  * Never sent unless THIS socket's server confirmed `read_elsewhere` in
  * ServerFeatures (an older server answers an unknown frame with an Error,
  * which the chat view shows as a notice), and the server sends the frame only
- * to a socket that announced it in `caps=`. A read made while no socket was
+ * to a socket that announced it in `caps=`. Ids only: no content, no sender,
+ * no time.
+ *
+ * NOTHING IS TOLD AGAIN OVER A NEW SOCKET. A read made while no socket was
  * confirmed (the app opened, or brought back, onto the conversation that
  * notified while it reconnects), or told over a socket that died with the
- * frame, is not lost: the next socket whose server confirms it is told the
- * reads of the last REPLAY_WINDOW_MS that nothing new has arrived in since.
- * Ids only: no content, no sender, no time.
+ * frame, goes nowhere, and is not kept for the next one: what arrived while
+ * the socket was down was never heard here, so a read from before the new
+ * socket cannot say it covers nothing new (the frame names no message, and
+ * the account's other devices would take away the notification of a message
+ * this one never had). The open conversation is read again instead, by the
+ * one rule, once Chat's catch-up after the reconnect has put what the socket
+ * missed on screen (conversationReads.ts, `arrived`), and THAT read is told.
+ * (Until 2026-11-22 the reads of the last 15 s were told again as soon as a
+ * new socket's server confirmed, before any catch-up: the review of
+ * c9d6c389, finding 1.)
  *
  * The socket is HANDED IN (`startReadElsewhere`), never imported: Púca Notes
  * reaches desktopNotify, which reaches this module, and Notes must never
@@ -50,13 +60,6 @@ let socket: ReadElsewhereSocket | null = null;
 
 /** The capability, in the one `caps=` list (CLIENT_CAPS) and ServerFeatures. */
 export const READ_ELSEWHERE_FEATURE = 'read_elsewhere';
-
-/** A read made this recently is told again over the next confirmed socket
- *  (a reconnect after the app came back takes a second or two), unless
- *  something new has arrived in the conversation since. Longer, and a read
- *  from before a long outage would take off another device a notification
- *  for a message this one never had. */
-export const REPLAY_WINDOW_MS = 15_000;
 
 /** At most this many conversations are remembered as told on one socket. */
 const MAX_TOLD = 500;
@@ -114,13 +117,10 @@ export function seenTarget(key: string): { channel_id: number } | { conversation
 
 /** Conversations told on the CURRENT socket with nothing new in them since. */
 const told = new Set<string>();
-/** Reads made here, newest last (key -> Date.now() ms), with nothing new
- *  heard of in them since: what the next confirmed socket is told again. */
-const recent = new Map<string, number>();
 
-function trim(s: Set<string> | Map<string, number>): void {
+function trim(s: Set<string>): void {
     while (s.size > MAX_TOLD) {
-        const oldest = s.keys().next().value;
+        const oldest = s.values().next().value;
         if (oldest === undefined) break;
         s.delete(oldest);
     }
@@ -142,56 +142,43 @@ function tell(key: string): boolean {
  * only there): tell the account's other devices, unless this socket has told
  * them already and nothing has arrived in it since. Never while an embedding
  * host says the app is not on screen (a hidden Steam view keeps the page's
- * focus). Says whether it sent now; a read that could not go now is told
- * over the next confirmed socket within REPLAY_WINDOW_MS.
+ * focus). Says whether it sent now; a read that could not go now is not
+ * kept (the header: the next socket's catch-up is read again instead).
  */
 export function reportConversationSeen(key: string): boolean {
     if (!seenTarget(key) || hostSaysForeground() === false) return false;
-    recent.delete(key);
-    recent.set(key, Date.now());
-    trim(recent);
     return tell(key);
 }
 
 /**
  * Something that may notify arrived in conversation `key`, from somebody
  * else (desktopNotify's `notifyNewMessage`): another device may be showing a
- * notification for it now, so the next read here is news again, and a read
- * from before it covers it no longer (it is not told again on a new socket).
+ * notification for it now, so the next read here is news again.
  */
 export function noteConversationActivity(key: string): void {
     told.delete(key);
-    recent.delete(key);
 }
 
-/** A sign-out (and every test): nothing is told, nothing remembered. */
+/** A sign-out (and every test): nothing is told. */
 export function resetReadElsewhere(): void {
     told.clear();
-    recent.clear();
 }
 
 /**
  * Say and listen over `sock` (the app's wsClient): the account's other
- * devices' reads, and every new socket starting from "nothing told" with the
- * reads of the last REPLAY_WINDOW_MS told over it. `onRead` gets each frame
- * parsed (and nothing for a frame that does not parse). Returns the stop
- * function. One per signed-in session (Chat).
+ * devices' reads, and every new socket starting from "nothing told".
+ * `onRead` gets each frame parsed (and nothing for a frame that does not
+ * parse). Returns the stop function. One per signed-in session (Chat).
  */
 export function startReadElsewhere(sock: ReadElsewhereSocket, onRead: (read: ConversationRead) => void): () => void {
     socket = sock;
     const onFeatures = () => {
         // A new socket, its server just confirmed (wsClient latches the
-        // features before it hands the frame on). Nothing was told over it;
-        // a read made while there was none, or over a socket that died with
-        // the frame, went nowhere. Told now if it is recent and nothing has
-        // arrived in it since (a stale read would close another device's
-        // notification for something this one never had).
+        // features before it hands the frame on). Nothing has been told over
+        // it, so the next read of anything is news to it. Nothing from before
+        // it is told now: what came while the socket was down was never heard
+        // here (the header).
         told.clear();
-        const now = Date.now();
-        for (const [key, at] of [...recent]) {
-            if (now - at > REPLAY_WINDOW_MS) recent.delete(key);
-            else tell(key);
-        }
     };
     const onFrame = (msg: { payload?: unknown }) => {
         const read = parseConversationRead(msg.payload);

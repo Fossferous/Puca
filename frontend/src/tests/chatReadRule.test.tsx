@@ -17,13 +17,23 @@
  * or both (NEGATIVE CONTROL: this file against that Chat.tsx, readElsewhere.ts
  * and desktopNotify.ts fails each of them).
  *
+ * The review of c9d6c389 found two more, also here beside their controls:
+ *  - a read from before the socket dropped told again over the next one,
+ *    covering what arrived in the gap and was never here (finding 1); the
+ *    catch-up after the reconnect is read instead, once it is on screen;
+ *  - a message arriving under a layer over the whole window that Chat did not
+ *    count: the nickname editor, the picture viewer, a video in the app's own
+ *    fullscreen, one of the desktop app's own questions (finding 2;
+ *    chatCoverCoverage.test.ts finds the rest by their stylesheets).
+ * Against c9d6c389's sources all six fail.
+ *
  * The harness is chatNotesDesktop.test.tsx's: the real Chat under jsdom, the
  * socket client's frames delivered as the server sends them, a signed-in
  * account (a token naming user 99) whose socket's server confirms
  * `read_elsewhere`, and the socket's send recorded.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
@@ -38,6 +48,9 @@ const h = vi.hoisted(() => ({
     shell: new Map<string, ((e: unknown) => void)[]>(),
     /** The page's clock, moved on to stand for time nobody was there. */
     offsetMs: 0,
+    /** What the open channel's history holds (its load and the catch-up
+     *  after a reconnect), decrypted. */
+    history: [] as unknown[],
 }));
 
 vi.mock('../api/platform', async importOriginal => ({
@@ -53,7 +66,7 @@ vi.mock('../api/servers', async importOriginal => ({
     ...(await importOriginal<typeof import('../api/servers')>()),
     markChannelRead: async (id: number) => { h.markRead.push(id); },
     decryptChannelContent: async (_channel: number, content: string) => content,
-    decryptChannelMessages: async () => [],
+    decryptChannelMessages: async () => h.history,
 }));
 vi.mock('../api/dms', async importOriginal => ({
     ...(await importOriginal<typeof import('../api/dms')>()),
@@ -92,6 +105,10 @@ vi.stubGlobal('fetch', vi.fn(async (url: string) => {
 
 const { Chat } = await import('../components/Chat');
 const { wsClient } = await import('../api/websocket');
+const { ImageLightbox } = await import('../components/ImageLightbox');
+const { VideoPlayer } = await import('../components/VideoPlayer');
+const { AppDialogs } = await import('../components/AppDialogs');
+const { askConfirm } = await import('../api/appDialogs');
 /** The shell's names (session_events.rs; conversationReads.test.ts pins them). */
 const LOCK_EVENT = 'system-suspend-or-lock';
 const UNLOCK_EVENT = 'system-session-unlock';
@@ -174,6 +191,7 @@ beforeEach(() => {
     h.visibility = 'visible';
     h.shell = new Map();
     h.offsetMs = 0;
+    h.history = [];
     frames = [];
     vi.spyOn(document, 'hasFocus').mockImplementation(() => h.focused);
     vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => h.visibility);
@@ -298,6 +316,45 @@ describe('the real Chat reads a conversation only when it is read', () => {
         expect(read()).toEqual({ marks: [], told: ['conversation_id:d1'] });
     });
 
+    // The review of c9d6c389, finding 1: every new socket was told again the
+    // reads of the last 15 s, before anything had fetched what came while the
+    // socket was down, so a read from before the gap took the other devices'
+    // notifications for messages that arrived in it, and were never here.
+    it('a read told before the socket dropped is not told again over the next one: what came in the gap was never here', async () => {
+        await openGeneral();
+        await key();
+        // The tab put behind another; the page lives on. Its socket drops,
+        // bob writes into the gap (the desktop's toast shows it), and a new
+        // socket comes up within seconds.
+        h.visibility = 'hidden';
+        h.offsetMs = 5_000;
+        await onWindow(new CustomEvent('wsClosed'));
+        h.history = [{ id: 'gap1', user_id: 2, username: 'bob', content: 'in the gap', created_at: '2026-11-22T10:00:05Z' }];
+        await onWindow(new CustomEvent('wsConnected'));
+        await deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        await pastBurst();
+        expect(read()).toEqual(NOTHING);
+        // CONTROL: shown again, it is read, the gap's message on screen now.
+        h.visibility = 'visible';
+        await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+        expect(host!.textContent).toContain('in the gap');
+        expect(read()).toEqual(READ_GENERAL);
+    });
+
+    it("POSITIVE CONTROL: the next socket's catch-up, with somebody there, is read and told over it once it is on screen", async () => {
+        await openGeneral();
+        await key();
+        await onWindow(new CustomEvent('wsClosed'));
+        h.history = [{ id: 'gap1', user_id: 2, username: 'bob', content: 'in the gap', created_at: '2026-11-22T10:00:05Z' }];
+        await onWindow(new CustomEvent('wsConnected'));
+        await deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        // Not at once, before what the gap held is on screen.
+        expect(read()).toEqual(NOTHING);
+        await pastBurst();
+        expect(host!.textContent).toContain('in the gap');
+        expect(read()).toEqual(READ_GENERAL);
+    });
+
     it('signed out (Chat gone), nothing more is read', async () => {
         await openGeneral();
         await bobWrites();
@@ -308,5 +365,95 @@ describe('the real Chat reads a conversation only when it is read', () => {
         await onWindow(new Event('pointerdown'));
         await onWindow(new Event('focus'));
         expect(read()).toEqual(NOTHING);
+    });
+});
+
+/** A layer the chat does not draw itself, on the page beside it (portalled
+ *  to <body> as the app's own are). */
+async function besideChat(node: ReactNode) {
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const r = createRoot(el);
+    await act(async () => { r.render(node); await new Promise(res => setTimeout(res, 0)); });
+    return {
+        render: (next: ReactNode) => act(async () => { r.render(next); await new Promise(res => setTimeout(res, 0)); }),
+        close: async () => {
+            await act(async () => { r.unmount(); await new Promise(res => setTimeout(res, 0)); });
+            el.remove();
+        },
+    };
+}
+
+// The review of c9d6c389, finding 2: Chat's list of what covers the messages
+// missed every full-window layer it does not hold the state of, and one it
+// does. A message arriving under each was read and told.
+describe('a message arriving under a layer over the whole window is not read until it is gone', () => {
+    it('"Your profile on Alpha" (the nickname editor): nothing; closed: read', async () => {
+        await openGeneral();
+        const icon = host!.querySelector('[data-testid="server-icon"]');
+        expect(icon).not.toBeNull();
+        await act(async () => { icon!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 })); });
+        await click([...document.querySelectorAll('.server-context-menu .context-menu-item')]
+            .find(e => e.textContent?.includes('Edit Server Profile')) ?? null);
+        expect(document.querySelector('.nick-edit-modal')?.textContent).toContain('Your profile on Alpha');
+        await key(); // typing a nickname
+        await bobWrites();
+        await pastBurst();
+        expect(read()).toEqual(NOTHING);
+        await click(document.querySelector('.nick-edit-actions .secondary-btn'));
+        expect(document.querySelector('.nick-edit-modal')).toBeNull();
+        expect(read()).toEqual(READ_GENERAL);
+    });
+
+    it('the picture viewer: nothing, zooming in it; closed: read', async () => {
+        await openGeneral();
+        const viewer = await besideChat(<ImageLightbox url="blob:pic" name="pic.png" onClose={() => {}} />);
+        expect(document.querySelector('.image-lightbox')).not.toBeNull();
+        await onWindow(new WheelEvent('wheel', { deltaY: -100, ctrlKey: true })); // zooming
+        await bobWrites();
+        await pastBurst();
+        expect(read()).toEqual(NOTHING);
+        await viewer.close();
+        expect(read()).toEqual(READ_GENERAL);
+    });
+
+    it("a video in the app's own fullscreen: nothing; left: read", async () => {
+        await openGeneral();
+        const player = await besideChat(<VideoPlayer src="blob:vid" title="clip.mp4" />);
+        await click(document.querySelector('.vpl-fullscreen'));
+        expect(document.querySelector('.vpl-app-fs')).not.toBeNull(); // the premise: in the app's own fullscreen
+        await key();
+        await bobWrites();
+        await pastBurst();
+        expect(read()).toEqual(NOTHING);
+        await click(document.querySelector('.vpl-fullscreen'));
+        expect(document.querySelector('.vpl-app-fs')).toBeNull();
+        expect(read()).toEqual(READ_GENERAL);
+        await player.close();
+    });
+
+    it("one of the desktop app's own questions (Delete this message?): nothing; answered: read", async () => {
+        h.tauri = true;
+        await openGeneral();
+        const dialogs = await besideChat(<AppDialogs />);
+        let answered: boolean | null = null;
+        await act(async () => { void askConfirm('Delete this message?').then(a => { answered = a; }); await new Promise(r => setTimeout(r, 0)); });
+        expect(document.querySelector('.app-question-message')?.textContent).toBe('Delete this message?');
+        await onWindow(new Event('pointerdown')); // reaching for Cancel
+        await bobWrites();
+        await pastBurst();
+        expect(read()).toEqual(NOTHING);
+        await click([...document.querySelectorAll('.app-question-btn')].find(b => b.textContent === 'Cancel') ?? null);
+        expect(answered).toBe(false);
+        expect(read()).toEqual(READ_GENERAL);
+        await dialogs.close();
+    });
+
+    it('CONTROL: the same message with nothing over the chat is read', async () => {
+        await openGeneral();
+        await key();
+        await bobWrites();
+        await pastBurst();
+        expect(read()).toEqual(READ_GENERAL);
     });
 });

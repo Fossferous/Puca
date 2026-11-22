@@ -5,6 +5,7 @@ import { getVerificationState, markVerified, clearVerified, identityPinConflicts
 import { ShieldCheckIcon, CheckIcon, CloseIcon, WarningIcon } from './Icons';
 import './SafetyNumberModal.css';
 import { useBackClose } from '../hooks/useBackClose';
+import { useCoversChat } from './chatCover';
 
 interface SafetyNumberModalProps {
     userId: number;
@@ -19,6 +20,8 @@ interface SafetyNumberModalProps {
  */
 export function SafetyNumberModal({ userId, username, onClose }: SafetyNumberModalProps) {
     useBackClose(onClose);
+    // Over the whole window, the chat's messages with it (chatCover.ts).
+    useCoversChat(true);
     const [safetyNumber, setSafetyNumber] = useState<string | null>(null);
     const [theirKey, setTheirKey] = useState<string | null>(null);
     const [state, setState] = useState<VerificationState>('unverified');

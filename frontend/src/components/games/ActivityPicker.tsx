@@ -7,6 +7,7 @@ import { CloseIcon, RocketIcon } from '../Icons';
 import { ActivityArt } from './ActivityArt';
 import './Activities.css';
 import { useBackClose } from '../../hooks/useBackClose';
+import { useCoversChat } from '../chatCover';
 
 interface ActivityPickerProps {
     /** A bottom sheet on a phone, a centred panel on a desktop. */
@@ -38,6 +39,8 @@ interface ActivityPickerProps {
 export function ActivityPicker({ isPhone, channelName, running, canJoin, seated, onStart, onJoin, onWatch, onClose }: ActivityPickerProps) {
     const dialogRef = useRef<HTMLDivElement>(null);
     useBackClose(onClose);
+    // Over the whole window, the chat's messages with it (chatCover.ts).
+    useCoversChat(true);
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
         document.addEventListener('keydown', onKey);

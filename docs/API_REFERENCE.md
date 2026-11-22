@@ -686,8 +686,10 @@ conversation: when it marks it read for itself, by the rule its own unread
 marks follow (`frontend/src/api/conversationReads.ts`; docs/USER_GUIDE.md,
 *When a read counts*: shown and in front of its person, not locked, the
 messages on screen with nothing over them and at their newest, the window used
-in the last minute), once until something new arrives in it, and again over a
-new socket within 15 s; a channel by id or a DM by conversation id:
+in the last minute), once per socket until something new arrives in it; a read
+made before a socket is never sent over it (what came while the socket was
+down was never on that device's screen); a channel by id or a DM by
+conversation id:
 
 ```json
 {"type":"ConversationSeen","payload":{"channel_id":42}}

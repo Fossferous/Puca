@@ -66,6 +66,7 @@ import {
     canRequestFullscreen, exitElementFullscreen, fullscreenElement, onFullscreenChange as onDocFullscreenChange,
     requestElementFullscreen,
 } from './elementFullscreen';
+import { useCoversChat } from './chatCover';
 import './VideoPlayer.css';
 
 type MediaHandler = (e: SyntheticEvent<HTMLVideoElement>) => void;
@@ -247,6 +248,9 @@ export function VideoPlayer(props: VideoPlayerProps) {
     const onFsRef = useRef(props.onFullscreenChange);
     useLayoutEffect(() => { onFsRef.current = props.onFullscreenChange; });
     const isFs = fs !== 'none';
+    // Either fullscreen is over the whole window, the chat's messages with it
+    // (chatCover.ts): what arrives behind the video is not read.
+    useCoversChat(isFs, frameRef);
     useEffect(() => {
         if (!isFs) return;
         onFsRef.current?.(true);

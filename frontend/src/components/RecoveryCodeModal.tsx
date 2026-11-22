@@ -23,6 +23,7 @@ import { currentUsernameFromToken } from '../api/auth';
 import { KeyIcon, CheckIcon, CopyIcon } from './Icons';
 import './RecoveryCodeModal.css';
 import { useBackClose } from '../hooks/useBackClose';
+import { useCoversChat } from './chatCover';
 
 export function RecoveryCodeModal() {
     const [code, setCode] = useState<string | null>(null);
@@ -37,6 +38,8 @@ export function RecoveryCodeModal() {
     // A question that must be answered here: Back does nothing while it is up,
     // so nothing under it (Settings, the call bar's controls) closes unseen.
     useBackClose(() => {}, code !== null || reminder);
+    // Over the whole window, the chat's messages with it (chatCover.ts).
+    useCoversChat(code !== null || reminder);
 
     useEffect(() => {
         // Poll briefly for a stashed code (register/migration set it during login).

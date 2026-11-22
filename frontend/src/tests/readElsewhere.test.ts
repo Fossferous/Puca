@@ -17,8 +17,8 @@ import { makeFakeIndexedDb, type FakeIndexedDb } from './fakeIndexedDb';
  *    when; conversationReads.test.ts) sends `ConversationSeen` in the bytes
  *    the server's own test parses (fixtures/readElsewhere.json), only on a
  *    socket whose server confirmed it, once until something new arrives in
- *    it, again over the next socket if recent, and for nothing that is not a
- *    conversation; one merely on screen sends nothing;
+ *    it, never again over a new socket for a read made before it, and for
+ *    nothing that is not a conversation; one merely on screen sends nothing;
  *  - HEARING IT: `ConversationRead` takes away exactly that conversation's
  *    notification on each surface, and nothing else (every take-away test has
  *    a notification beside it that must stay), and tells nobody (no echo).
@@ -277,46 +277,46 @@ describe('saying so: a conversation read here', () => {
         env.features = new Set(['read_elsewhere']);
         re.reportConversationSeen('chan:srv-1:42');
         expect(env.sent).toHaveLength(1);
-        // A new socket: its server has been told nothing (the recent read is
-        // told over it, below), and a read again after that is not news.
+        // A new socket: its server has been told nothing, and is told nothing
+        // of what was read before it (below); the next read is news to it.
         deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        expect(env.sent).toHaveLength(1);
+        re.reportConversationSeen('chan:srv-1:42');
         expect(env.sent).toHaveLength(2);
         re.reportConversationSeen('chan:srv-1:42');
         expect(env.sent).toHaveLength(2);
     });
 
-    it('a read made while no socket was confirmed is told over the next one, if it is recent and nothing has arrived in it since', () => {
+    // The review of c9d6c389, finding 1: a new socket was told the reads of
+    // the last 15 s again as soon as its server confirmed, before anything
+    // had fetched what arrived while the socket was down. A message in that
+    // gap was never heard here (nothing called noteConversationActivity for
+    // it), so the replay told the other devices it was read, and the desktop
+    // took away the toast of a message this device never had. Reading it
+    // again, after the catch-up put it on screen, is Chat's to do
+    // (conversationReads.ts `arrived`; chatReadRule.test.tsx).
+    it('nothing read before a new socket is told over it: what came while the socket was down was never here', () => {
         vi.useFakeTimers();
-        // Reconnecting (the phone app opened onto the DM that notified, and read
-        // it): this socket's server has confirmed nothing yet.
-        env.features = new Set();
+        // Read and told (the phone, reading alice's DM).
         re.reportConversationSeen('dm:conv-1');
-        expect(env.sent).toEqual([]);
-        env.features = new Set(['read_elsewhere']);
-        vi.advanceTimersByTime(2_000);
+        expect(env.sent).toEqual([fixture.seen_dm]);
+        // Home pressed; two seconds later the network changes and the socket
+        // closes; alice writes (the desktop shows it); five seconds later a
+        // new socket comes up and its server confirms.
+        vi.advanceTimersByTime(7_000);
         deliver('ServerFeatures', { features: ['read_elsewhere'] });
         expect(env.sent).toEqual([fixture.seen_dm]);
-        // A socket that still read OPEN while it died took the frame with it:
-        // the next one is told again.
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
-
-        // CONTROLS: a server that does not confirm it is told nothing; a read
-        // older than the window is not told again (it would close another
-        // device's notification for something this one never had); nor one
-        // that something has arrived in since.
+        // Nor one made while no socket was confirmed (the app opened onto the
+        // DM while it reconnects): it is read again once the catch-up is in.
         env.features = new Set();
-        deliver('ServerFeatures', { features: [] });
-        expect(env.sent).toHaveLength(2);
+        re.reportConversationSeen('chan:srv-1:42');
         env.features = new Set(['read_elsewhere']);
-        vi.advanceTimersByTime(re.REPLAY_WINDOW_MS);
         deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        expect(env.sent).toHaveLength(2);
+        expect(env.sent).toEqual([fixture.seen_dm]);
+        // CONTROL: read on the new socket, it is told over it.
+        re.reportConversationSeen('dm:conv-1');
         re.reportConversationSeen('chan:srv-1:42');
         expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm, fixture.seen_channel]);
-        channelMessage(42, 'm1', 'srv-1');
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        expect(env.sent).toHaveLength(3);
     });
 
     it("an embedding host that says the app is not on screen says nothing read (Púca for Steam Deck)", () => {
@@ -334,23 +334,20 @@ describe('saying so: a conversation read here', () => {
         expect(env.sent).toEqual([fixture.seen_dm]);
     });
 
-    // What the old held list dropped on a reset had no test (L4). Its place:
-    // the reads remembered for the next socket go with the session.
-    it('a sign-out forgets every read: the next session is told none of them', () => {
-        env.features = new Set();
+    // What a session told goes with it: the next one tells its first reads.
+    it('a sign-out forgets what was told: the next session tells its first read', () => {
         re.reportConversationSeen('dm:conv-1');
-        re.reportConversationSeen('chan:srv-1:42');
-        stopListening?.();
-        env.features = new Set(['read_elsewhere']);
-        stopListening = re.startReadElsewhere(fakeSocket, (read) => { void notify.takeAwayReadElsewhere(read); });
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
-        expect(env.sent).toEqual([]);
-        // CONTROL: without the sign-out, the same reads are told.
-        env.features = new Set();
-        re.reportConversationSeen('dm:conv-1');
-        env.features = new Set(['read_elsewhere']);
-        deliver('ServerFeatures', { features: ['read_elsewhere'] });
         expect(env.sent).toEqual([fixture.seen_dm]);
+        stopListening?.();
+        // Signed out, nothing is said.
+        re.reportConversationSeen('chan:srv-1:42');
+        expect(env.sent).toEqual([fixture.seen_dm]);
+        stopListening = re.startReadElsewhere(fakeSocket, (read) => { void notify.takeAwayReadElsewhere(read); });
+        re.reportConversationSeen('dm:conv-1');
+        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
+        // CONTROL: within one session, a read again with nothing new is not.
+        re.reportConversationSeen('dm:conv-1');
+        expect(env.sent).toHaveLength(2);
     });
 });
 

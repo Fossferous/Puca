@@ -34,6 +34,7 @@ import {
 import { loadSettings } from './settingsStore';
 import { GamepadIcon, StopIcon } from './Icons';
 import { useBackClose } from '../hooks/useBackClose';
+import { useCoversChat } from './chatCover';
 import './RemoteControlOverlay.css';
 
 /** Kill-switch reminder line, reflecting the user's configured hotkey + whether
@@ -225,6 +226,8 @@ export function RemoteControlOverlay() {
 
     // A host offering me control: BACK is No thanks, never Take control.
     useBackClose(declineControlOffer, !!ctrl?.offer);
+    // Over the whole window, the chat's messages with it (chatCover.ts).
+    useCoversChat(!!ctrl?.incomingRequest || !!ctrl?.offer);
 
     if (!ctrl) return null;
 

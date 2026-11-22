@@ -19,6 +19,7 @@ import {
     type PassphraseRequest,
 } from '../api/devices/unattendedPrompt';
 import './UnattendedPassphrasePrompt.css';
+import { useCoversChat } from './chatCover';
 
 export function UnattendedPassphrasePrompt() {
     const [request, setRequest] = useState<PassphraseRequest | null>(null);
@@ -33,6 +34,8 @@ export function UnattendedPassphrasePrompt() {
         if (request) inputRef.current?.focus();
     }, [request]);
 
+    // Over the whole window, the chat's messages with it (chatCover.ts).
+    useCoversChat(request !== null);
     if (!request) return null;
 
     const answer = (pass: string | null) => {

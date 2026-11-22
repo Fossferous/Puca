@@ -102,6 +102,7 @@ import {
     ChevronRightIcon, ChevronUpIcon, ChevronDownIcon } from './Icons';
 import './DeviceStageMobile.css';
 import { useBackClose } from '../hooks/useBackClose';
+import { useCoversChat } from './chatCover';
 
 
 /**
@@ -703,6 +704,9 @@ export function DeviceStage() {
     // backdrop, so Close and Chat stay tappable while it is up), and a menu
     // nobody could see held Back: the next press did nothing visible.
     useBackClose(() => setActiveMobileMenu(null), isMobile && activeMobileMenu !== null && session !== null && !isMinimized);
+    // The stage is over the whole window, the chat's messages with it
+    // (chatCover.ts); put away, it is a strip beside them.
+    useCoversChat(session !== null && !isMinimized);
 
     // A new attempt clears the last failure: a stale reason beside a live
     // session reads as if this one had failed too.

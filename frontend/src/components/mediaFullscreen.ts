@@ -36,6 +36,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { interceptBack } from '../api/mobileApp';
 import { isAndroidApp } from '../api/platform';
 import { holdSystemBarsHidden } from '../api/systemBars';
+import { coverChat } from './chatCover';
 
 type FsDocument = Document & {
     webkitFullscreenEnabled?: boolean;
@@ -196,8 +197,15 @@ function watchSystemPlayer(video: IosVideo, opts: MediaFullscreenOptions, fallba
     // system player is up so its speaker button cannot double the audio.
     const keepMuted = video.muted;
     let began = false;
+    // The system player is over the whole screen, the chat's messages with
+    // it (chatCover.ts), from its start to its end.
+    let releaseCover: (() => void) | null = null;
 
-    const onBegin = () => { began = true; opts.onVideoBegin?.(); };
+    const onBegin = () => {
+        began = true;
+        releaseCover ??= coverChat();
+        opts.onVideoBegin?.();
+    };
     const onVolume = () => {
         if (!keepMuted || video.muted) return;
         video.muted = true;
@@ -218,6 +226,8 @@ function watchSystemPlayer(video: IosVideo, opts: MediaFullscreenOptions, fallba
     }, opts.beginTimeoutMs ?? 1000);
     function cleanup() {
         clearTimeout(timer);
+        releaseCover?.();
+        releaseCover = null;
         video.removeEventListener('webkitbeginfullscreen', onBegin);
         video.removeEventListener('webkitendfullscreen', onEnd);
         video.removeEventListener('volumechange', onVolume);
@@ -249,6 +259,8 @@ export function useAppMediaFullscreen(
         if (key === null) return;
         const root = document.documentElement;
         root.dataset.mediaFullscreen = 'on';
+        // Over the whole window, the chat's messages with it (chatCover.ts).
+        const releaseCover = coverChat();
         // The Android app: the camera alone, and the system bars away.
         const releaseBare = holdBareFullscreen();
         const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setKey(null); };
@@ -257,6 +269,7 @@ export function useAppMediaFullscreen(
         const releaseBack = interceptBack(() => setKey(null));
         return () => {
             delete root.dataset.mediaFullscreen;
+            releaseCover();
             releaseBare();
             window.removeEventListener('keydown', onKey);
             releaseBack();

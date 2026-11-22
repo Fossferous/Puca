@@ -773,8 +773,10 @@ other devices about a read it would not count itself.
   only, until it closes or is replaced, and at sign-out.
 - **Read means read.** A conversation counts as read on a device only with the page
   shown and in front of you, the PC not locked (the desktop app's own lock event), its
-  messages what Púca shows with nothing over them (no dialog such as Settings, no other
-  view or phone panel in their place), the list at its newest messages, and the window
+  messages what Púca shows with nothing over them (no dialog such as Settings or one of
+  the desktop app's own questions, no picture viewer, no video, stream or camera in
+  fullscreen, no remote screen or call dialog over the whole window, no other view or
+  phone panel in their place), the list at its newest messages, and the window
   used in the last minute: a click, a key, the wheel or a touch in it, brought to the
   front, a message sent, the app opened. Nothing outside the page is asked: not the
   system's idle time, not input on another monitor, not a cursor crossing the window,
@@ -784,9 +786,10 @@ other devices about a read it would not count itself.
   runs inside another program that hides it (Púca for Steam Deck keeps it in a hidden
   Steam browser view, which reports focus all the time): there the host's answer to "is
   Púca on screen?" decides (docs/EMBEDDING.md, `isForeground`), so a game in front of you
-  takes nothing off your phone. A read made while the device's connection was coming back
-  is told over the new one if it is under 15 seconds old and nothing new has arrived in
-  that conversation since.
+  takes nothing off your phone. A read made before a device's connection came back is
+  never told over the new one, however recent: whatever arrived while it was down was
+  never on that device's screen. Once the device has fetched what it missed and shown it,
+  the open conversation is read again by the same rule, and that read is told.
 - **What your server learns** is when one of your devices read a channel or a DM. For a
   channel it knew already (the read marker moves with it, by the same rule); for a DM it
   saw the conversation's history being fetched when you opened it, and now also hears

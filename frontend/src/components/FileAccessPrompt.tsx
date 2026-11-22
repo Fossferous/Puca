@@ -20,6 +20,7 @@ import { useEffect, useState } from 'react';
 import { setFileAccessHandler, type FileAccessRequest } from '../api/devices/fileAccessConsent';
 import { isTauri, isMobile } from '../api/platform';
 import './HostConsentPrompt.css';
+import { useCoversChat } from './chatCover';
 
 interface Folder {
     label: string;
@@ -97,6 +98,8 @@ export function FileAccessPrompt() {
         return () => { live = false; };
     }, [request]);
 
+    // Over the whole window, the chat's messages with it (chatCover.ts).
+    useCoversChat(request !== null);
     if (!request) return null;
 
     const answer = (value: { root: string } | null) => {

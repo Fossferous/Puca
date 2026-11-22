@@ -22,7 +22,10 @@
  *    messageListSeen, `messageListSeenFrom`): not the voice, stream or
  *    checklist views, Notes, Friends/Tasks or Devices over it, another of a
  *    phone's panels in its place, or a dialog over it (Settings, profile
- *    settings, Server Settings and the others Chat lists);
+ *    settings, Server Settings and the others Chat holds the state of), or
+ *    any other layer over the whole window (components/chatCover.ts: the
+ *    picture viewer, a video, stream or camera in fullscreen, the desktop
+ *    app's own questions, a call's dialogs, a remote screen);
  *  - the list is at its end, where new messages land (`ReadView.atBottom`,
  *    within Chat's AT_BOTTOM_SLOP): a reader scrolled up has not reached them;
  *  - somebody used this window in the last SEEN_INPUT_SECS: a press, a key,
@@ -37,11 +40,13 @@
  * THE MOMENTS, and no others: the conversation's history loaded on opening
  * it ('opened'); the window back in front ('returned', Chat's focus and
  * visibility listener); the person sent in it ('sent'); a message arrived in
- * it, ARRIVAL_SETTLE_MS later and once per burst (`arrived`). Refused at one
- * of those, the open conversation is remembered as unread here, and read at
- * the next thing the person does that may have put it in front of them
- * (`retry`): input in the page, the list uncovered (a dialog or Notes
- * closed), or scrolled to its end. Nothing is polled, nothing waits on a
+ * it, ARRIVAL_SETTLE_MS later and once per burst (`arrived`), which includes
+ * Chat's catch-up after a reconnect putting what the socket missed in the
+ * list (nothing read before a new socket is told over it: readElsewhere.ts).
+ * Refused at one of those, the open conversation is remembered as unread
+ * here, and read at the next thing the person does that may have put it in
+ * front of them (`retry`): input in the page, the list uncovered (a dialog
+ * or Notes closed), or scrolled to its end. Nothing is polled, nothing waits on a
  * probe, and a conversation left is forgotten.
  *
  * Chat starts one per signed-in session (`startConversationReader`) and stops
@@ -106,7 +111,8 @@ export interface ChatScreen {
     /** A phone showing another of its panels (servers, channels, members). */
     phonePanelElsewhere: boolean;
     /** A dialog over the chat (Settings, profile settings, Server Settings,
-     *  an invite, a report, forwarding, …). */
+     *  an invite, a report, forwarding, …), or any other layer over the
+     *  whole window (components/chatCover.ts). */
     dialogOverChat: boolean;
 }
 
@@ -142,8 +148,9 @@ export interface ConversationReader {
      *  whether it read. 'returned' and 'sent' are the person's own doing and
      *  count as somebody being there. */
     read(moment: ReadMoment): boolean;
-    /** A message arrived in conversation `key`: read ARRIVAL_SETTLE_MS after
-     *  the last of a burst, if it is still the open one and the rule holds. */
+    /** A message arrived in conversation `key` (live, or put in the list by
+     *  the catch-up after a reconnect): read ARRIVAL_SETTLE_MS after the last
+     *  of a burst, if it is still the open one and the rule holds. */
     arrived(key: string): void;
     /** The person did something that may have put the unread messages in
      *  front of them (the list uncovered, scrolled to its end): read what was

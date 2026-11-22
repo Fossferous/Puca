@@ -15,6 +15,7 @@ import { loadSettings, saveSettings } from './settingsStore';
 import { CloseIcon, InfoIcon } from './Icons';
 import './ScreenShareModal.css';
 import { useBackClose } from '../hooks/useBackClose';
+import { useCoversChat } from './chatCover';
 
 interface Props {
     isOpen: boolean;
@@ -48,6 +49,8 @@ function currentText(): string | null {
 
 export function LiveShareQualityModal({ isOpen, onClose }: Props) {
     useBackClose(onClose, isOpen);
+    // Over the whole window, the chat's messages with it (chatCover.ts).
+    useCoversChat(isOpen);
     const [{ resolution, fps }, setQuality] = useState(() => liveShareQuality(rememberedQuality(loadSettings())));
     const [busy, setBusy] = useState(false);
     const [status, setStatus] = useState<string | null>(null);

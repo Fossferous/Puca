@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, type FormEvent } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useSyncExternalStore, type FormEvent } from 'react';
 import { noteRender } from '../api/healthLog';
 import { SpeakingDiv, SpeakingLi } from './SpeakingClass';
 import { pruneExpiredTyping } from './stableState';
@@ -220,6 +220,7 @@ import {
     takeAwayReadElsewhere,
 } from '../api/desktopNotify';
 import { startReadElsewhere } from '../api/readElsewhere';
+import { chatCovered, subscribeChatCover } from './chatCover';
 import {
     type ConversationReader, type OpenConversation, messageListSeenFrom, startConversationReader,
 } from '../api/conversationReads';
@@ -1489,10 +1490,15 @@ export function Chat({ onLogout }: ChatProps) {
     // conversation's read mark, the unread poll's zero, a DM into the open
     // conversation making no sound) asks this instead, or a message nobody saw
     // would be marked read (api/conversationReads.ts, messageListSeenFrom).
+    // The dialogs Chat holds the state of are listed here; every other layer
+    // over the whole window (the picture viewer, a fullscreen video, the
+    // desktop app's own questions, a call's dialogs, …) says so itself
+    // (components/chatCover.ts; tests/chatCoverCoverage.test.ts finds each).
+    const layerOverWindow = useSyncExternalStore(subscribeChatCover, chatCovered, () => false);
     const dialogOverChat = showSettings || showUserSettings || showSettingsModal || showInviteModal
         || showJoinModal || showServerModal || showCreateModal || reportTarget !== null || showSupportReport
         || showWelcomePopup || editingChannel !== null || showChecklist || forwardingContent !== null
-        || savingToNote !== null;
+        || savingToNote !== null || nickEditServer !== null || layerOverWindow;
     const messageListSeen = messageListSeenFrom({
         showingMessageList,
         notesOnScreen,
@@ -2862,9 +2868,13 @@ export function Chat({ onLogout }: ChatProps) {
     //
     // Merging is additive (see mergeMissing) so a message sent while the socket
     // was down keeps its optimistic bubble until the real row arrives. Read state
-    // is deliberately NOT touched: marking the channel read here would clear the
-    // unread badge for messages the user has not actually looked at yet if the
-    // tab was in the background.
+    // is never marked here directly: once what the socket missed is in the list
+    // it is handed to the reader as an arrival (api/conversationReads.ts), and
+    // read ARRIVAL_SETTLE_MS later only if the rule holds then (a tab in the
+    // background, the list scrolled up or covered, or nobody there reads
+    // nothing). That is also the only way a read reaches the account's other
+    // devices after a reconnect: a read from before the gap is not told again
+    // (api/readElsewhere.ts), since it cannot cover what came during it.
     useEffect(() => {
         const chanId = currentChannel?.id;
         const dmId = currentDM?.id;
@@ -2900,6 +2910,10 @@ export function Chat({ onLogout }: ChatProps) {
                         prev, fetched, m => String(m.id), m => parseServerTimestampSecs(m.created_at),
                     ));
                 }
+                // What the socket missed is in the list: the open conversation
+                // may be read now, by the rule, as any arrival is.
+                const open = openConversationRef.current;
+                if (open) readerRef.current?.arrived(open.key);
             } catch (error) {
                 console.error('[Chat] reconnect catch-up failed:', error);
             } finally {
