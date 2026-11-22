@@ -1646,7 +1646,9 @@ messages*.
   read. Messages that arrive in it, or Púca reconnecting, take nothing off
   your other devices unless that device has been used in the last minute
   (on the PC, any key or mouse anywhere on it; on a phone or in a browser,
-  a touch, a key or the mouse in Púca). Switching to the conversation or
+  a touch, a key or the mouse in Púca). Once somebody uses that device
+  again with the conversation still in front of them, it counts then, even
+  if the window never left the front. Switching to the conversation or
   coming back to the window still counts at once.
 - People joining a server are one notification per server in the same way.
 - Muted servers and channels (including **Only @mentions**) and people you

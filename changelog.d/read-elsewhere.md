@@ -13,8 +13,8 @@
   notification goes once all of its channels have been read, even one at a
   time. A conversation left open on a device nobody has used for a minute
   (the PC on with Púca in front and nobody at it) does not count as read when
-  messages arrive in it, nor does one left open in Púca for Steam Deck behind a
-  game. Only ids travel, over your own devices' connections to
+  messages arrive in it until somebody uses that device again, nor does one
+  left open in Púca for Steam Deck behind a game. Only ids travel, over your own devices' connections to
   your server: nothing new reaches Google's, Apple's or any other push service.
   It comes with the update, and needs your server updated too. Not yet in the
   Android app while it is in the background (that needs a new APK; opening the

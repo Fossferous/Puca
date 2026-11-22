@@ -432,6 +432,116 @@ describe('saying so: a conversation seen here', () => {
         expect(env.sent.at(-1)).toEqual(fixture.seen_channel);
     });
 
+    // The bug: what was held back for want of a person was dropped for good.
+    // The person came back to a window that never lost focus, read what had
+    // arrived, and no other device was told: no focus event fires for a
+    // window that kept it, and Chat says it again only on a switch or a
+    // return to the window.
+    it('a sighting held back because nobody was at the PC is said once somebody is back, the window never having left the front', async () => {
+        vi.useFakeTimers();
+        re.setConversationsOnScreen(['dm:conv-1', 'join:srv-1']);
+        env.foreground = true;
+        env.osIdle = 120;
+        dmMessage('conv-1', 'd1');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        expect(env.sent).toEqual([]);
+        // Still nobody, a while on: nothing.
+        env.osIdle = 300;
+        await vi.advanceTimersByTimeAsync(10 * re.HELD_RECHECK_MS);
+        await flush();
+        expect(env.sent).toEqual([]);
+        // Back: the mouse moved somewhere on the PC (the page sees none of
+        // it), and no focus event, no new message.
+        env.osIdle = 1;
+        await vi.advanceTimersByTimeAsync(re.HELD_RECHECK_MS);
+        await flush();
+        expect(env.sent).toEqual([fixture.seen_dm]);
+        // Said once, and the shell is asked nothing more for it.
+        const asked = () => env.invokes.filter(c => c.cmd === 'get_idle_seconds').length;
+        const askedThen = asked();
+        await vi.advanceTimersByTimeAsync(10 * re.HELD_RECHECK_MS);
+        await flush();
+        expect(env.sent).toHaveLength(1);
+        expect(asked()).toBe(askedThen);
+
+        // Input in the window says it at once (a key pressed in it).
+        env.osIdle = 300;
+        dmMessage('conv-1', 'd2');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        expect(env.sent).toHaveLength(1);
+        env.osIdle = 0;
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+        await flush();
+        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
+
+        // CONTROLS: somebody back while the window is not in front says
+        // nothing (Chat says it when the window comes back), and what was
+        // held is not said once it is off screen (Chat says the new one).
+        env.osIdle = 300;
+        dmMessage('conv-1', 'd3');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        env.foreground = false;
+        env.osIdle = 1;
+        await vi.advanceTimersByTimeAsync(3 * re.HELD_RECHECK_MS);
+        await flush();
+        expect(env.sent).toHaveLength(2);
+        env.foreground = true;
+        re.setConversationsOnScreen(['chan:srv-1:42', 'join:srv-1']);
+        await vi.advanceTimersByTimeAsync(3 * re.HELD_RECHECK_MS);
+        await flush();
+        expect(env.sent).toHaveLength(2);
+        // A new socket confirmed with nobody there holds what is on screen
+        // the same way, and says it over itself once somebody is back.
+        re.setConversationsOnScreen(['dm:conv-1', 'join:srv-1']);
+        env.osIdle = 300;
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        await flush();
+        expect(env.sent).toHaveLength(2);
+        env.osIdle = 1;
+        await vi.advanceTimersByTimeAsync(re.HELD_RECHECK_MS);
+        await flush();
+        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm, fixture.seen_dm]);
+        // CONTROL: over a socket whose server has not confirmed it nothing
+        // could be said, so nothing is held, and the shell is not polled.
+        env.osIdle = 300;
+        env.features = new Set();
+        deliver('ServerFeatures', { features: [] });
+        await flush();
+        const askedOld = asked();
+        await vi.advanceTimersByTimeAsync(10 * re.HELD_RECHECK_MS);
+        await flush();
+        expect(asked()).toBe(askedOld);
+        expect(env.sent).toHaveLength(3);
+    });
+
+    it('without an OS-wide probe (the web app, Android), what was held back is said at the next input in the page', async () => {
+        env.tauri = false;
+        vi.useFakeTimers();
+        re.setConversationsOnScreen(['dm:conv-1']);
+        env.foreground = true;
+        vi.advanceTimersByTime(61_000);
+        dmMessage('conv-1', 'd1');
+        await vi.advanceTimersByTimeAsync(re.LIVE_SEEN_DELAY_MS);
+        await flush();
+        expect(env.sent).toEqual([]);
+        // Nothing else could tell, so nothing is polled for it meanwhile.
+        expect(vi.getTimerCount()).toBe(0);
+        await vi.advanceTimersByTimeAsync(10 * re.HELD_RECHECK_MS);
+        await flush();
+        expect(env.sent).toEqual([]);
+        // A tap on the page: somebody is there, the DM still in front of them.
+        window.dispatchEvent(new Event('pointerdown'));
+        await flush();
+        expect(env.sent).toEqual([fixture.seen_dm]);
+        // Once: more input says nothing more.
+        window.dispatchEvent(new Event('pointermove'));
+        await flush();
+        expect(env.sent).toHaveLength(1);
+    });
+
     it('without an OS-wide probe (the web app, Android), input in the page says somebody is there, and so does opening it', async () => {
         env.tauri = false;
         vi.useFakeTimers();

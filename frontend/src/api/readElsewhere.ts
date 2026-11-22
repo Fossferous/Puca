@@ -38,9 +38,12 @@
  * desktop's OS-wide probe (get_idle_seconds, what idle presence reads), an
  * embedding host's idleSeconds beside input in the page, and with neither
  * (the web app, Android) input in the page, opening it or bringing it back
- * on screen counting. Chat's own
- * sightings (a switch, a return to the window) are the person's own doing
- * and are not held to it.
+ * on screen counting. What that holds back is said as soon as somebody is
+ * there, while it is still on screen with the window in front
+ * (`holdUntilSomebodyIsThere`): a person coming back to a window that never
+ * lost its focus fires no focus event, and reads what arrived all the same.
+ * Chat's own sightings (a switch, a return to the window) are the person's
+ * own doing and are not held to it.
  *
  * Never sent unless THIS socket's server confirmed `read_elsewhere` in
  * ServerFeatures (an older server answers an unknown frame with an Error,
@@ -81,6 +84,12 @@ export const LIVE_SEEN_DELAY_MS = 1500;
  *  a device tells its server its person is inactive (activityReporter.ts
  *  REPORT_AFTER_SECS: "a pause to read a message is not a transition"). */
 export const SEEN_INPUT_SECS = 60;
+
+/** How often a sighting held back for want of a person asks the desktop's or
+ *  an embedding host's probe again (`holdUntilSomebodyIsThere`): the cadence
+ *  idle presence asks it at while away (activityReporter.ts IDLE_POLL_MS).
+ *  Input in the page asks at once. */
+export const HELD_RECHECK_MS = 3000;
 
 /** At most this many conversations are remembered as told on one socket. */
 const MAX_TOLD = 500;
@@ -156,7 +165,11 @@ let lastPageInputMs: number | null = null;
 let startedAtMs = 0;
 const PAGE_INPUT_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const;
 const PAGE_INPUT_OPTS: AddEventListenerOptions = { capture: true, passive: true };
-const onPageInput = () => { lastPageInputMs = Date.now(); };
+const onPageInput = () => {
+    lastPageInputMs = Date.now();
+    // Somebody is here: what was held back for want of them is said now.
+    if (held.size > 0) recheckHeld();
+};
 const onPageShown = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') onPageInput();
 };
@@ -204,17 +217,75 @@ let liveTimer: ReturnType<typeof setTimeout> | null = null;
 const liveKeys = new Set<string>();
 /** Moves on every reset: a probe still out from before one says nothing. */
 let epoch = 0;
+/** Sightings held back because nobody was at the device
+ *  (`reportIfSomebodyIsThere`), said once somebody is (`recheckHeld`). */
+const held = new Set<string>();
+let heldTimer: ReturnType<typeof setInterval> | null = null;
+let heldProbeOut = false;
 
 /**
  * Say `keys` seen if they are still on screen, in front of the person, and
  * somebody has used this device lately (`personRecentlyActive`, asked once
  * for all of them). For what nobody asked for: the live path, a new socket.
+ * With nobody there they are held until somebody is.
  */
 function reportIfSomebodyIsThere(keys: readonly string[]): void {
     if (keys.length === 0 || !personIsLooking()) return;
     const at = epoch;
     void personRecentlyActive().then((active) => {
+        if (at !== epoch || !personIsLooking()) return;
+        if (!active) {
+            holdUntilSomebodyIsThere(keys);
+            return;
+        }
+        for (const k of keys) if (onScreen.includes(k)) reportConversationSeen(k);
+    });
+}
+
+/**
+ * Nobody was at the device when `keys` came up: hold them, and say them when
+ * somebody is, while they are still on screen with the window in front. A
+ * person coming back to a window that never lost its focus fires no focus
+ * event, and reads what arrived all the same. Input in the page asks at once
+ * (`onPageInput`); input it never sees (the PC's mouse or keys anywhere else,
+ * the Deck's own controls) only a probe can tell, so the desktop's and an
+ * embedding host's are asked again every HELD_RECHECK_MS while one is held.
+ * Without either, nothing but input in the page could tell, and nothing is
+ * polled.
+ */
+function holdUntilSomebodyIsThere(keys: readonly string[]): void {
+    // Nothing could be said over this socket anyway (an older server).
+    if (!socket || !socket.hasServerFeature(READ_ELSEWHERE_FEATURE)) return;
+    for (const k of keys) if (onScreen.includes(k) && seenTarget(k) && !told.has(k)) held.add(k);
+    if (held.size === 0 || heldTimer !== null) return;
+    if (isTauri() || hostReportsIdle()) heldTimer = setInterval(recheckHeld, HELD_RECHECK_MS);
+}
+
+/** Forget what was held (said, off screen, a new socket, a sign-out). */
+function dropHeld(): void {
+    held.clear();
+    if (heldTimer !== null) {
+        clearInterval(heldTimer);
+        heldTimer = null;
+    }
+}
+
+/** Is somebody there now? Then say what was held that is still on screen,
+ *  in front of them, and not told already. One probe at a time. */
+function recheckHeld(): void {
+    for (const k of held) if (!onScreen.includes(k) || told.has(k)) held.delete(k);
+    if (held.size === 0) {
+        dropHeld();
+        return;
+    }
+    if (heldProbeOut || !personIsLooking()) return;
+    heldProbeOut = true;
+    const at = epoch;
+    void personRecentlyActive().then((active) => {
+        heldProbeOut = false;
         if (!active || at !== epoch || !personIsLooking()) return;
+        const keys = [...held];
+        dropHeld();
         for (const k of keys) if (onScreen.includes(k)) reportConversationSeen(k);
     });
 }
@@ -233,6 +304,7 @@ export function reportConversationSeen(key: string): boolean {
     if (!target || told.has(key)) return false;
     if (!socket.send({ type: 'ConversationSeen', payload: target })) return false;
     told.add(key);
+    held.delete(key);
     while (told.size > MAX_TOLD) {
         const oldest = told.values().next().value;
         if (oldest === undefined) break;
@@ -265,6 +337,10 @@ export function noteConversationActivity(key: string): void {
 /** The conversations Chat has on screen (its notification keys). */
 export function setConversationsOnScreen(keys: readonly string[]): void {
     onScreen = [...keys];
+    // What was held and is no longer on screen is not said (Chat says what
+    // replaced it).
+    for (const k of held) if (!onScreen.includes(k)) held.delete(k);
+    if (held.size === 0) dropHeld();
 }
 
 /** A new socket (its ServerFeatures), or a sign-out: nothing is told yet. */
@@ -272,6 +348,8 @@ export function resetReadElsewhere(): void {
     epoch++;
     told.clear();
     liveKeys.clear();
+    dropHeld();
+    heldProbeOut = false;
     if (liveTimer !== null) {
         clearTimeout(liveTimer);
         liveTimer = null;

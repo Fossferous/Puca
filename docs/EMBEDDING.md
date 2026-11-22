@@ -173,6 +173,10 @@ on another device*: only with input in the last minute). Rules:
   number ≥ 0, is treated like a failed desktop probe. The app waits a whole
   window again rather than move someone who may be there, and counts nothing
   as read rather than take a notification off another device for nobody.
+- **How often.** While the conversation on screen waits for somebody to come
+  back before it counts as read, it is asked every few seconds (never while
+  the app is not on screen) until somebody is, or the conversation leaves
+  the screen.
 - **Fractions are fine.** The app reports whole seconds to the server, so a
   host need not round.
 - **Desktop.** The desktop app's own probe is used instead whenever it has
