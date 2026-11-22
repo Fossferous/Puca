@@ -427,7 +427,9 @@ describe('public/sw.js — the push worker', () => {
             ),
         });
         await w.push();
-        expect(w.shown[0].options.data).toEqual({ nav: 'server:s1', channels: [5, 8] });
+        // It stands for channel 8, unread, of the one it replaces (and not
+        // for 5, read before it was shown: the case below).
+        expect(w.shown[0].options.data).toEqual({ nav: 'server:s1', channels: [8] });
         expect(w.shown[1].options.data).toEqual({ nav: 'dm:c3' });
         await w.push();
         // Neither was shown because a push had to show something.
@@ -437,6 +439,68 @@ describe('public/sw.js — the push worker', () => {
         // not closed at the wake that shows it.
         expect(w.live.filter(l => !l.closed).map(l => l.tag).sort()).toEqual(['chan:s1', 'dm:c2', 'dm:c3']);
         expect(w.shown.at(-1)?.options.data).toEqual({ nav: 'dm:c2' });
+    });
+
+    it("one named only because the push had to show something, over a server's notification with a channel unread, closes once that channel is read", async () => {
+        // The bug: it stood for [5, 8] with nothing anywhere saying 5 was
+        // read (its read came at the wake that showed it, and only then), so
+        // the read of 8 left it up for good: only a whole-server read, a tap
+        // or a new message in that server would take it away.
+        const idb = makeFakeIndexedDb();
+        await seed(idb, CFG);
+        const w = loadWorker({
+            idb,
+            // From an earlier wake: channel 8 of s1, unread.
+            up: [['chan:s1', { nav: 'server:s1', channels: [8] }]],
+            fetch: answeringInTurn(
+                // A message in channel 5, seen at the desk before the worker asked.
+                {
+                    items: [{ tag: 'chan:s1', title: 'bob sent a message', body: 'New message', nav: 'server:s1', channels: [5], already_read: true }],
+                    read: [{ tag: 'chan:s1', channels: [5] }],
+                },
+                // Then channel 8, read at the desk.
+                { items: [{ tag: 'dm:c9', title: 'a', body: 'New message', nav: 'dm:c9' }], read: [{ tag: 'chan:s1', channels: [8] }] },
+                { items: [{ tag: 'dm:c10', title: 'a', body: 'New message', nav: 'dm:c10' }] },
+            ),
+        });
+        await w.push();
+        // It stands for what is unread of the one it replaced: 8, not 5.
+        expect(w.shown[0].options.data).toEqual({ nav: 'server:s1', channels: [8] });
+        await w.push();
+        expect(w.live.filter(l => !l.closed).map(l => l.tag)).toEqual(['dm:c9']);
+        expect(stored(idb, 'reads')).toBeUndefined();
+        await w.push();
+        expect(w.live.filter(l => !l.closed).map(l => l.tag).sort()).toEqual(['dm:c10', 'dm:c9']);
+
+        // CONTROL: with no notification of that server up, it stands for its
+        // own channel and is marked, as before.
+        const idb2 = makeFakeIndexedDb();
+        await seed(idb2, CFG);
+        const w2 = loadWorker({
+            idb: idb2,
+            fetch: answering(200, {
+                items: [{ tag: 'chan:s1', title: 'bob sent a message', body: 'New message', nav: 'server:s1', channels: [5], already_read: true }],
+                read: [{ tag: 'chan:s1', channels: [5] }],
+            }),
+        });
+        await w2.push();
+        expect(w2.shown[0].options.data).toEqual({ nav: 'server:s1', channels: [5], seen: true });
+        // CONTROL: one it replaces whose channels were all read since leaves
+        // it standing for its own, marked.
+        const idb3 = makeFakeIndexedDb();
+        await seed(idb3, CFG);
+        await seed(idb3, { 'chan:s1': [8] }, 'reads');
+        const w3 = loadWorker({
+            idb: idb3,
+            up: [['chan:s1', { nav: 'server:s1', channels: [8, 9] }]],
+            fetch: answering(200, {
+                items: [{ tag: 'chan:s1', title: 'bob sent a message', body: 'New message', nav: 'server:s1', channels: [5], already_read: true }],
+                read: [{ tag: 'chan:s1', channels: [5, 9] }],
+            }),
+        });
+        await w3.push();
+        expect(w3.shown[0].options.data).toEqual({ nav: 'server:s1', channels: [5], seen: true });
+        expect(stored(idb3, 'reads')).toBeUndefined();
     });
 
     it('forgets what was read with the subscription (410)', async () => {

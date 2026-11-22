@@ -364,20 +364,26 @@ async function applyReads(reads, showing) {
 }
 
 /** The channels a server's notification will stand for: the new item's, and
- *  those of the one it replaces that were not read since. Null (unknown)
- *  when either side did not say. */
+ *  those of the one it replaces that were not read since. An item read
+ *  elsewhere already (`alreadyRead`) adds none of its own to those: their
+ *  read is answered at this wake and never again, so a channel of it left in
+ *  the list would wait for good for a read that has come and gone, and the
+ *  read of the rest could never close it. With nothing unread to take over,
+ *  it stands for its own, and is `seen`. Null (unknown) when either side did
+ *  not say. */
 async function coverage(it, readChannels) {
     if (!it.tag.startsWith('chan:') || !it.channels) return null;
-    const out = new Set(it.channels);
+    const own = it.channels.slice(0, MAX_CHANNELS);
     const read = readChannels.get(it.tag) || { channels: new Set(), all: false };
     // The whole server read since: nothing of the one it replaces is left.
-    if (read.all) return [...out].slice(0, MAX_CHANNELS);
+    if (read.all) return own;
+    const out = new Set(it.alreadyRead ? [] : own);
     for (const prev of await shownWithTag(it.tag)) {
         const pc = prev.data && Array.isArray(prev.data.channels) ? prev.data.channels : null;
         if (!pc) return null;
         for (const c of pc) if (!read.channels.has(c)) out.add(c);
     }
-    return [...out].slice(0, MAX_CHANNELS);
+    return out.size > 0 ? [...out].slice(0, MAX_CHANNELS) : own;
 }
 
 async function showForPush() {

@@ -573,6 +573,36 @@ for (let i = 0; i < 50; i++) {
 await new Promise((r) => setTimeout(r, 300));
 full = await shownFull();
 ck(full.map((n) => n.tag).join(' ') === 'dm:conv-6 dm:conv-7', 'CONTROL read elsewhere: an unread one stays at the next wake', full.map((n) => n.tag).join(' '));
+await closeAll();
+// The same over a server's notification with a channel still unread: it
+// replaces that one and stands for the unread channel alone (the one it names
+// was read before it was shown, and that read is answered once, at this
+// wake), so the read of the unread one closes it. It stood for both before,
+// and stayed up for good.
+apiState.answer = { items: [{ tag: 'chan:srv-6', title: 'carol sent a message', body: 'New message', nav: 'server:srv-6', channels: [8] }] };
+await wake();
+await waitShown(1);
+apiState.answer = {
+    items: [{ tag: 'chan:srv-6', title: 'bob sent a message', body: 'New message', nav: 'server:srv-6', channels: [5], already_read: true }],
+    read: [{ tag: 'chan:srv-6', channels: [5] }],
+};
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if ((await shown()).some((n) => n.title === 'bob sent a message')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+full = await shownFull();
+ck(full.length === 1 && JSON.stringify(full[0].data) === JSON.stringify({ nav: 'server:srv-6', channels: [8] }),
+    "read elsewhere: one named only because the push had to show something, over a server's unread channel, stands for that channel alone", JSON.stringify(full));
+apiState.answer = { items: [{ tag: 'dm:conv-8', title: 'dave sent you a message', body: 'New message', nav: 'dm:conv-8' }], read: [{ tag: 'chan:srv-6', channels: [8] }] };
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if (full.some((n) => n.tag === 'dm:conv-8') && !full.some((n) => n.tag === 'chan:srv-6')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+ck(full.map((n) => n.tag).join(' ') === 'dm:conv-8', '... and the read of that channel closes it', full.map((n) => n.tag).join(' '));
 apiState.answer = null;
 await closeAll();
 
