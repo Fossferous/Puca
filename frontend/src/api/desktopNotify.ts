@@ -21,6 +21,13 @@
  * in the app takes its notification away (`seeConversation`). The
  * "Group notifications by conversation" setting off brings back the old
  * behaviour exactly.
+ *
+ * READ ON ANOTHER DEVICE (api/readElsewhere.ts). Seeing a conversation here
+ * also tells the account's other devices, and when another device sees one,
+ * `takeAwayReadElsewhere` takes this one's notification for it away: the
+ * desktop toast by its key, the page's notification and the push worker's by
+ * their tag, Android's by its key (one per server there, so a channel's goes
+ * only with its whole server).
  */
 import { loadSettings, saveSettings } from '../components/settingsStore';
 import { appIsForeground, isMobile, isTauri } from './platform';
@@ -33,8 +40,11 @@ import { currentUserIdFromToken } from './auth';
 import { API_BASE_URL } from './config';
 import { hostSaysForeground, hostShowsNotifications, notifyHost } from './embedHost';
 import { registerLogoutCleanup } from './logoutHooks';
-import { NotifyGroups, TASKS_DUE_KEY, navForGroupKey, type GroupMessage, type GroupStep } from './notifyGroups';
-import { closeWorkerNotifications, pageToldAwayForPush } from './webPushLocal';
+import {
+    NotifyGroups, TASKS_DUE_KEY, channelGroupKey, dmGroupKey, navForGroupKey, type GroupMessage, type GroupStep,
+} from './notifyGroups';
+import { type WorkerRead, closeWorkerNotifications, closeWorkerNotificationsFor, pageToldAwayForPush } from './webPushLocal';
+import { type ConversationRead, noteConversationActivity, reportConversationSeen } from './readElsewhere';
 
 export type NotifyDecision =
     /** `quiet`: it only updated its conversation's notification where it
@@ -77,7 +87,9 @@ export interface NotifyInput {
 
 interface NotifyLogEntry {
     at: string;
-    kind: 'message' | 'task';
+    /** 'read': another device of the account read the conversation, and
+     *  this one took its notification away (`takeAwayReadElsewhere`). */
+    kind: 'message' | 'task' | 'read';
     /** 'chan:<serverId>:<channelId>' (grouped) or 'chan:<serverId>',
      *  'dm:<conversationId>', 'join:<serverId>', 'tasks-due' — ids only. */
     key: string;
@@ -211,6 +223,19 @@ listenForToastClicks();
  * counted it (a reload, a restart), and only the shell can find it by key.
  */
 export function seeConversation(key: string): void {
+    forgetConversation(key);
+    // What this browser's push worker shows of it, too: it is in front of
+    // the person here (one notification per server for a channel, so only
+    // one that stands for this channel alone).
+    const worker = workerReadFor(key);
+    if (worker && pageHasPushWorker()) void closeWorkerNotificationsFor(worker);
+    // And the account's other devices take theirs away (api/readElsewhere.ts).
+    reportConversationSeen(key);
+}
+
+/** This page's own notification of the conversation, and its count. Says
+ *  nothing to anybody else. */
+function forgetConversation(key: string): void {
     groups.seen(key);
     activations.delete(key);
     refusedToasts.delete(key);
@@ -223,6 +248,72 @@ export function seeConversation(key: string): void {
     // must not leave every toast behind). A shell without them refuses this
     // as cheaply as it would anything.
     if (isTauri()) nativeCall('toast_clear', { key }).catch(() => undefined);
+}
+
+/** A plain browser, where a push worker may show the account's
+ *  notifications (public/sw.js): not the desktop or Android apps. */
+function pageHasPushWorker(): boolean {
+    return !isTauri() && !(isMobile() && mobileAppAvailable());
+}
+
+/** How the push worker's notifications name conversation `key`: a DM by its
+ *  own key, a channel by its server's ('chan:<server>', like Android). */
+function workerReadFor(key: string): WorkerRead | null {
+    if (key.startsWith('dm:')) return { tag: key };
+    if (key.startsWith('chan:')) {
+        const [, server, channel] = key.split(':');
+        const id = Number(channel);
+        if (server && Number.isSafeInteger(id) && id > 0) return { tag: `chan:${server}`, channels: [id] };
+    }
+    return null;
+}
+
+/**
+ * Another device of this account had a conversation in front of its person
+ * (api/readElsewhere.ts): take this device's notification for it away, and
+ * its count. Here: the desktop app's toast by its key, the web page's own
+ * notification and this browser's push worker's by their tag. Android (the
+ * page running: while it is not, its native socket reads no such frame): a
+ * DM's by its key, and a channel's only when its whole server was read,
+ * because Android keeps one notification per SERVER and it may stand for
+ * other channels too. Never tells anybody anything. Settles once each has
+ * answered.
+ */
+export function takeAwayReadElsewhere(read: ConversationRead): Promise<void> {
+    const waits: Promise<unknown>[] = [];
+    let logKey: string;
+    if (read.kind === 'dm') {
+        const key = dmGroupKey(read.conversationId);
+        logKey = key;
+        forgetConversation(key);
+        waits.push(clearMobileNotifications(key));
+        if (pageHasPushWorker()) waits.push(closeWorkerNotificationsFor({ tag: key }));
+    } else {
+        logKey = `chan:${read.serverId}`;
+        for (const id of read.channelIds) forgetConversation(channelGroupKey(read.serverId, id));
+        if (read.wholeServer) waits.push(clearMobileNotifications(`chan:${read.serverId}`));
+        if (pageHasPushWorker()) {
+            waits.push(closeWorkerNotificationsFor({
+                tag: `chan:${read.serverId}`, channels: read.channelIds, all: read.wholeServer,
+            }));
+        }
+    }
+    recordNotify({ at: new Date().toISOString(), kind: 'read', key: logKey, outcome: 'read-elsewhere' });
+    return Promise.all(waits).then(() => undefined);
+}
+
+/** The channels of `serverId` this page is counting a notification for
+ *  (api/notifyGroups.ts keys): what a Mark as Read here takes away beside the
+ *  channels it knows of. */
+export function groupChannelIdsOf(serverId: string): number[] {
+    const prefix = `chan:${serverId}:`;
+    const out: number[] = [];
+    for (const k of groups.keys()) {
+        if (!k.startsWith(prefix)) continue;
+        const id = Number(k.slice(prefix.length));
+        if (Number.isSafeInteger(id) && id > 0) out.push(id);
+    }
+    return out;
 }
 
 /** You came back to the window: whatever conversation goes on, its next
@@ -633,6 +724,10 @@ export function notifyNewMessage(opts: {
      *  already did everything there. */
     onlyIfGrouped?: boolean;
 }): NotifyDecision {
+    // Something arrived in this conversation: another device of the account
+    // may show it now, so the next time it is in front of the person here is
+    // news to them (api/readElsewhere.ts). Whatever this device decides.
+    if (opts.group && !opts.isOwn) noteConversationActivity(opts.group.key);
     const mobileNative = isMobile() && mobileAppAvailable();
     const settings = loadSettings();
     // An embedding host (embedHost.ts) shows them itself: Púca for Steam

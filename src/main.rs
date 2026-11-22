@@ -52,6 +52,7 @@ mod fault_injection;
 #[cfg(test)]
 mod fail_open_tests;
 mod reaction_handlers;
+mod read_elsewhere;
 mod recovery_handlers;
 mod retention;
 mod role_handlers;

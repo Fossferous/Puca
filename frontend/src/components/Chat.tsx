@@ -215,7 +215,11 @@ import { playMessageSound, playMentionSound } from '../utils/audioFeedback';
 import { registerPress, unregisterPress } from '../api/hotkeys';
 import { loadSettings } from './settingsStore';
 import { useDiscordEntry } from './useDiscordEntry';
-import { clearAllConversationNotifications, endConversationBursts, notifyNewMessage, seeConversation } from '../api/desktopNotify';
+import {
+    clearAllConversationNotifications, endConversationBursts, groupChannelIdsOf, notifyNewMessage, seeConversation,
+    takeAwayReadElsewhere,
+} from '../api/desktopNotify';
+import { setConversationsOnScreen, startReadElsewhere } from '../api/readElsewhere';
 import { channelGroupKey, channelWhere, dmGroupKey, joinGroupKey } from '../api/notifyGroups';
 import { startTaskReminders } from '../api/taskReminders';
 import { requestTasksTab } from '../api/tasksViewIntent';
@@ -340,6 +344,13 @@ const callGoneToast = (channelName: string) => `${channelName} is no longer avai
 
 /** How long after a DM goes its refusal may still be on the way. */
 const DM_REFUSAL_WINDOW_MS = 10_000;
+
+/** A channel seen on another device: the unread counts are asked again this
+ *  long after, once that device's own read (its history loaded, its cursor
+ *  moved) has had time to reach the server. */
+const READ_ELSEWHERE_SETTLE_MS = 2500;
+/** Window event: a server's unread counts are stale (detail: { serverId }). */
+const UNREAD_STALE_EVENT = 'pucaUnreadStale';
 
 interface User {
     id: number;
@@ -876,6 +887,40 @@ export function Chat({ onLogout }: ChatProps) {
     useEffect(() => {
         if (!currentUserId) return;
         return startWebPushAwayReporter();
+    }, [currentUserId]);
+    // Read on another device (api/readElsewhere.ts): another device of this
+    // account had a conversation in front of its person, so this one's
+    // notification for it goes, and the unread counts are asked again once
+    // that device's own read has reached the server.
+    const unreadSettleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const currentServerIdForReadsRef = useRef<string | null>(null);
+    useEffect(() => { currentServerIdForReadsRef.current = currentServer?.id ?? null; }, [currentServer?.id]);
+    useEffect(() => {
+        if (!currentUserId) return;
+        const stop = startReadElsewhere(wsClient, (read) => {
+            void takeAwayReadElsewhere(read);
+            if (read.kind !== 'channels') return; // DMs keep no unread count
+            if (read.wholeServer) {
+                // Marked read there, after the write: zero it as this device's
+                // own Mark as Read does.
+                clearServerUnread(read.serverId);
+                if (read.serverId === currentServerIdForReadsRef.current) setUnreadCounts(new Map());
+                return;
+            }
+            // Seen there: whether its read cursor moved (it does not for a
+            // reader scrolled up) is the server's to say, a moment later.
+            if (unreadSettleRef.current !== null) clearTimeout(unreadSettleRef.current);
+            unreadSettleRef.current = setTimeout(() => {
+                unreadSettleRef.current = null;
+                refreshServerUnreadSoon();
+                window.dispatchEvent(new CustomEvent(UNREAD_STALE_EVENT, { detail: { serverId: read.serverId } }));
+            }, READ_ELSEWHERE_SETTLE_MS);
+        });
+        return () => {
+            stop();
+            if (unreadSettleRef.current !== null) clearTimeout(unreadSettleRef.current);
+            unreadSettleRef.current = null;
+        };
     }, [currentUserId]);
 
     // May this user create invites on the CURRENT server? Server carries no
@@ -2408,7 +2453,17 @@ export function Chat({ onLogout }: ChatProps) {
 
         // Refresh unread counts every 30 seconds
         const interval = setInterval(fetchUnreadCounts, 30000);
-        return () => clearInterval(interval);
+        // And when another device of this account read one of its channels
+        // (the read-elsewhere listener above).
+        const serverId = currentServer.id;
+        const onStale = (e: Event) => {
+            if ((e as CustomEvent<{ serverId?: string }>).detail?.serverId === serverId) void fetchUnreadCounts();
+        };
+        window.addEventListener(UNREAD_STALE_EVENT, onStale);
+        return () => {
+            clearInterval(interval);
+            window.removeEventListener(UNREAD_STALE_EVENT, onStale);
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the selection id, not the object identity
     }, [currentServer?.id]);
 
@@ -3616,6 +3671,9 @@ export function Chat({ onLogout }: ChatProps) {
         }
         if (onScreenServerId && !onScreenDmId && !showFriendsPanel && !showDevicesView) keysOnScreen.push(joinGroupKey(onScreenServerId));
         seeOnScreenRef.current = () => { for (const k of keysOnScreen) seeConversation(k); };
+        // What arrives in these while the window is in front is seen too, and
+        // said to the account's other devices (api/readElsewhere.ts).
+        setConversationsOnScreen(keysOnScreen);
         if (appIsForeground()) seeOnScreenRef.current();
     }, [onScreenDmId, onScreenChannelId, onScreenChannelServerId, onScreenServerId, viewMode, showFriendsPanel, showAllChecklists, notesOnScreen, showDevicesView]);
 
@@ -5801,6 +5859,13 @@ export function Chat({ onLogout }: ChatProps) {
                     // clear it optimistically (server-side is already updated).
                     if (serverId === currentServer?.id) setUnreadCounts(new Map());
                     clearServerUnread(serverId);
+                    // And its notifications here, every one of them (the server
+                    // tells this account's other devices: src/read_elsewhere.rs).
+                    const known = queryClient.getQueryData<Channel[]>(keys.channels(serverId))?.map(c => c.id) ?? [];
+                    const channelIds = [...new Set([...known, ...groupChannelIdsOf(serverId)])];
+                    if (channelIds.length > 0) {
+                        void takeAwayReadElsewhere({ kind: 'channels', serverId, channelIds, wholeServer: true });
+                    }
                 }}
                 onEditServerProfile={(server) => {
                     setNickEditServer(server);

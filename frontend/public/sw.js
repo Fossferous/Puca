@@ -24,6 +24,17 @@
  * generic "New activity in Púca" is shown rather than nothing. The server
  * applies this device's mutes and blocks BEFORE it sends, for the same reason.
  *
+ * READ ON ANOTHER DEVICE (src/read_elsewhere.rs). The answer also says which
+ * conversations the account has had in front of it on another device since
+ * this worker last asked (`read`), and the worker closes what it shows of them
+ * BEFORE it shows anything new. That is the only way it can hear of one: a
+ * read is never pushed (a push must show a notification), so a notification
+ * read elsewhere goes at the next push to this browser, or when the app opens
+ * here and its page closes it. A server's notification (one per server, like
+ * Android's) says in its data which channels it stands for, and closes only
+ * when every one of them was read (closableByRead; the page has the same rule,
+ * api/webPushLocal.ts workerNotificationClosable).
+ *
  * Plain JavaScript, copied verbatim by Vite from public/. Its strings are
  * pinned by src/push_web_handlers.rs and its behaviour by
  * src/tests/webPushWorker.test.ts and e2e/web-push-real-browser.mjs.
@@ -39,6 +50,8 @@ const GENERIC_TAG = 'puca-activity';
 const ICON = '/icon-192.png';
 const PENDING_TIMEOUT_MS = 6000;
 const MAX_ITEMS = 4;
+const MAX_READS = 64;
+const MAX_CHANNELS = 500;
 // Chat.tsx's notification-tap targets, and nothing else: a tap can only ever
 // open a conversation, a server or a clip prompt.
 const NAV_RE = /^(dm|server|clip):[A-Za-z0-9_-]{1,80}$/;
@@ -108,7 +121,8 @@ function clearConfig() {
     });
 }
 
-/** What the server says knocked, or null when it could not be asked. */
+/** What the server says knocked ({ items, read }), or null when it could not
+ *  be asked. */
 async function whatKnocked(cfg) {
     if (!cfg || typeof cfg.api !== 'string' || typeof cfg.secret !== 'string' || typeof cfg.id !== 'number') {
         return null;
@@ -136,12 +150,19 @@ async function whatKnocked(cfg) {
         }
         if (!res.ok) return null;
         const body = await res.json();
-        return Array.isArray(body && body.items) ? body.items : null;
+        if (!Array.isArray(body && body.items)) return null;
+        return { items: body.items, read: Array.isArray(body.read) ? body.read : [] };
     } catch {
         return null;
     } finally {
         clearTimeout(timer);
     }
+}
+
+/** Channel ids, or null when there is no list to trust. */
+function cleanChannels(list) {
+    if (!Array.isArray(list) || list.length === 0 || list.length > MAX_CHANNELS) return null;
+    return list.every((c) => Number.isSafeInteger(c) && c > 0) ? list.slice() : null;
 }
 
 function cleanItems(items) {
@@ -153,16 +174,90 @@ function cleanItems(items) {
             body: it.body.slice(0, 120),
             tag: it.tag.slice(0, 100),
             nav: validNav(it.nav),
+            channels: cleanChannels(it.channels),
         });
         if (out.length === MAX_ITEMS) break;
     }
     return out;
 }
 
+function cleanReads(reads) {
+    const out = [];
+    for (const r of reads || []) {
+        if (!r || typeof r.tag !== 'string' || r.tag.length > 100) continue;
+        out.push({ tag: r.tag, channels: cleanChannels(r.channels) || [], all: r.all === true });
+        if (out.length === MAX_READS) break;
+    }
+    return out;
+}
+
+/** May `read` close notification `n`? The page's rule word for word
+ *  (api/webPushLocal.ts, workerNotificationClosable). */
+function closableByRead(n, read) {
+    if (!n || n.tag !== read.tag) return false;
+    if (read.tag.startsWith('dm:')) return true;
+    if (!read.tag.startsWith('chan:')) return false;
+    if (read.all === true) return true;
+    const covered = n.data && Array.isArray(n.data.channels) ? n.data.channels : null;
+    if (!covered || covered.length === 0) return false;
+    const readIds = read.channels || [];
+    return covered.every((c) => readIds.includes(c));
+}
+
+async function shownWithTag(tag) {
+    if (typeof self.registration.getNotifications !== 'function') return [];
+    try {
+        return (await self.registration.getNotifications({ tag })) || [];
+    } catch {
+        return [];
+    }
+}
+
+/** Close what was read elsewhere, but for a tag about to be shown again
+ *  (`showing`): the new one replaces it, and a close on its way could take
+ *  the new one down with it. Says, per tag, the channels read. */
+async function applyReads(reads, showing) {
+    const readChannels = new Map();
+    for (const r of reads) {
+        if (!showing.has(r.tag)) {
+            for (const n of await shownWithTag(r.tag)) {
+                if (closableByRead(n, r)) {
+                    try { n.close(); } catch { /* already gone */ }
+                }
+            }
+        }
+        const had = readChannels.get(r.tag) || { channels: new Set(), all: false };
+        for (const c of r.channels) had.channels.add(c);
+        had.all = had.all || r.all;
+        readChannels.set(r.tag, had);
+    }
+    return readChannels;
+}
+
+/** The channels a server's notification will stand for: the new item's, and
+ *  those of the one it replaces that were not read since. Null (unknown)
+ *  when either side did not say. */
+async function coverage(it, readChannels) {
+    if (!it.tag.startsWith('chan:') || !it.channels) return null;
+    const out = new Set(it.channels);
+    const read = readChannels.get(it.tag) || { channels: new Set(), all: false };
+    // The whole server read since: nothing of the one it replaces is left.
+    if (read.all) return [...out].slice(0, MAX_CHANNELS);
+    for (const prev of await shownWithTag(it.tag)) {
+        const pc = prev.data && Array.isArray(prev.data.channels) ? prev.data.channels : null;
+        if (!pc) return null;
+        for (const c of pc) if (!read.channels.has(c)) out.add(c);
+    }
+    return [...out].slice(0, MAX_CHANNELS);
+}
+
 async function showForPush() {
     let items = [];
+    let readChannels = new Map();
     try {
-        items = cleanItems(await whatKnocked(await readConfig()));
+        const knocked = await whatKnocked(await readConfig());
+        items = cleanItems(knocked && knocked.items);
+        readChannels = await applyReads(cleanReads(knocked && knocked.read), new Set(items.map((it) => it.tag)));
     } catch {
         items = [];
     }
@@ -176,11 +271,12 @@ async function showForPush() {
         return;
     }
     for (const it of items) {
+        const channels = await coverage(it, readChannels);
         await self.registration.showNotification(it.title, {
             body: it.body,
             tag: it.tag,
             icon: ICON,
-            data: { nav: it.nav },
+            data: channels ? { nav: it.nav, channels } : { nav: it.nav },
         });
     }
 }

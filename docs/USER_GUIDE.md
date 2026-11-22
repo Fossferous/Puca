@@ -1634,6 +1634,14 @@ messages*.
   takes its notification out of the notification centre, and the count starts
   again. Clicking the notification while it is on screen opens that
   conversation.
+- Reading it on **another of your devices** takes it away here too, within a
+  moment, while Púca is running here (the desktop app in the tray counts):
+  a channel or a DM opened on your phone
+  clears the PC's notification for it, and the other way round. So does
+  **Mark as Read** on a server, for all of that server's. Your unread counts
+  catch up at the same time. This needs your server to be updated as well,
+  and **Group notifications by conversation** on (one notification per
+  message cannot be told apart from another).
 - People joining a server are one notification per server in the same way.
 - Muted servers and channels (including **Only @mentions**) and people you
   blocked still do not notify. The one exception, while notifications are
@@ -1662,6 +1670,12 @@ Púca is not open. Tap the switch and allow notifications when the browser asks.
 - It names who wrote ("alice sent you a message"), never what they wrote.
   If Púca cannot reach your server at that moment, it says only **New activity
   in Púca**. Tapping a notification opens that conversation.
+- A conversation you read on another device has its notification here taken
+  away the next time this device is notified of anything, or when you open
+  that conversation in Púca here. (Nothing is sent to this device just to
+  take one away: a notification has to show something.) A server's
+  notification (one per server here) goes only if everything it was about
+  was read.
 - Mutes and blocks on this device apply: a muted server (including one set to
   **Only @mentions**), a muted channel, or someone you blocked does not
   notify.

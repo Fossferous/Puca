@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { makeFakeIndexedDb, type FakeIndexedDb } from './fakeIndexedDb';
+import workerCases from './fixtures/workerReadCases.json';
 
 /**
  * public/sw.js — the web app's push worker — run against a fake worker scope.
@@ -14,7 +15,11 @@ import { makeFakeIndexedDb, type FakeIndexedDb } from './fakeIndexedDb';
  *  - what is shown is what the user's own server said, filtered to the
  *    fields a lock screen may carry, and a tap opens only a conversation,
  *    a server or a clip prompt;
- *  - there is no fetch listener (the worker caches nothing, serves nothing).
+ *  - there is no fetch listener (the worker caches nothing, serves nothing);
+ *  - a conversation read on another device (`read` in the answer) closes
+ *    what it shows of it before anything new is shown, and a server's
+ *    notification only when every channel it stands for was read (the same
+ *    table as the page's rule, fixtures/workerReadCases.json).
  *
  * The real-browser half (a real Chromium registering it and showing a
  * notification for a real push) is e2e/web-push-real-browser.mjs.
@@ -35,13 +40,28 @@ function win(url: string, focused = false): Win {
     return { url, focused, focus: vi.fn().mockResolvedValue(undefined), postMessage: vi.fn() };
 }
 
+/** A notification the browser has up, as getNotifications hands it out. */
+interface Live { title: string; tag: string; data: unknown; closed: boolean; closeCalled: boolean; close: () => void }
+
 function loadWorker(opts: {
     idb?: FakeIndexedDb;
     fetch?: (url: string, init: RequestInit) => Promise<Response>;
     windows?: Win[];
+    /** Already up before this push: [tag, data]. */
+    up?: [string, unknown][];
 } = {}) {
     const listeners = new Map<string, Listener>();
-    const shown: { title: string; options: NotificationOptions & { data?: { nav: string | null } } }[] = [];
+    const shown: { title: string; options: NotificationOptions & { data?: { nav: string | null; channels?: number[] } } }[] = [];
+    const live: Live[] = [];
+    const putUp = (title: string, tag: string, data: unknown) => {
+        // A notification with the same tag replaces the one up (it is gone
+        // from getNotifications), as every browser does.
+        for (const l of live) if (l.tag === tag) l.closed = true;
+        const l: Live = { title, tag, data, closed: false, closeCalled: false, close: () => { l.closed = true; l.closeCalled = true; } };
+        live.push(l);
+        return l;
+    };
+    const before = (opts.up ?? []).map(([tag, data]) => putUp('earlier', tag, data));
     const unsubscribe = vi.fn().mockResolvedValue(true);
     const idb = opts.idb ?? makeFakeIndexedDb();
     const fetchFn = vi.fn(opts.fetch ?? (async () => { throw new Error('offline'); }));
@@ -57,7 +77,9 @@ function loadWorker(opts: {
         registration: {
             showNotification: vi.fn(async (title: string, options: NotificationOptions) => {
                 shown.push({ title, options: options as never });
+                putUp(title, options.tag ?? '', (options as { data?: unknown }).data);
             }),
+            getNotifications: vi.fn(async (o?: { tag?: string }) => live.filter(l => !l.closed && (!o?.tag || l.tag === o.tag))),
             pushManager: { getSubscription: vi.fn().mockResolvedValue({ unsubscribe }) },
         },
     };
@@ -85,7 +107,7 @@ function loadWorker(opts: {
         await waited;
         return close;
     };
-    return { self, listeners, shown, fetchFn, unsubscribe, idb, push, click, payloadRead: () => payloadRead };
+    return { self, listeners, shown, live, before, fetchFn, unsubscribe, idb, push, click, payloadRead: () => payloadRead };
 }
 
 /** Write the config the page would write (api/webPush.ts). */
@@ -208,6 +230,109 @@ describe('public/sw.js — the push worker', () => {
         expect(w.shown.map((s) => s.options.data?.nav)).toEqual([null, null, 'dm:ok-1', null]);
         expect(JSON.stringify(w.shown)).not.toContain('SECRET');
     });
+
+    it('closes what was read on another device before it shows anything new', async () => {
+        const idb = makeFakeIndexedDb();
+        await seed(idb, CFG);
+        const w = loadWorker({
+            idb,
+            up: [
+                ['dm:c1', { nav: 'dm:c1' }],
+                ['dm:c2', { nav: 'dm:c2' }],
+                ['chan:s1', { nav: 'server:s1', channels: [7] }],
+                ['chan:s3', { nav: 'server:s3', channels: [7, 8] }],
+            ],
+            fetch: answering(200, {
+                items: [{ tag: 'dm:c9', title: 'carol sent you a message', body: 'New message', nav: 'dm:c9' }],
+                read: [{ tag: 'dm:c1' }, { tag: 'chan:s1', channels: [7] }, { tag: 'chan:s3', channels: [7] }],
+            }),
+        });
+        await w.push();
+        expect(w.before.map(b => b.closeCalled)).toEqual([true, false, true, false]);
+        expect(w.shown.map(s => s.options.tag)).toEqual(['dm:c9']);
+    });
+
+    it("a server's notification says which channels it stands for, keeping those of the one it replaces that were not read", async () => {
+        const idb = makeFakeIndexedDb();
+        await seed(idb, CFG);
+        const w = loadWorker({
+            idb,
+            up: [['chan:s1', { nav: 'server:s1', channels: [7, 8] }]],
+            fetch: answering(200, {
+                items: [{ tag: 'chan:s1', title: 'bob sent a message', body: 'New message', nav: 'server:s1', channels: [9] }],
+                read: [{ tag: 'chan:s1', channels: [8] }],
+            }),
+        });
+        await w.push();
+        expect(w.before[0].closeCalled).toBe(false); // channel 7 was not read: replaced by the new one, not closed
+        expect(w.before[0].closed).toBe(true);
+        expect(w.shown[0].options.data).toEqual({ nav: 'server:s1', channels: [9, 7] });
+        // One shown before the worker said which channels: its successor
+        // says none either, so only the whole server ever closes it.
+        const idb2 = makeFakeIndexedDb();
+        await seed(idb2, CFG);
+        const w2 = loadWorker({
+            idb: idb2,
+            up: [['chan:s1', { nav: 'server:s1' }]],
+            fetch: answering(200, { items: [{ tag: 'chan:s1', title: 'b', body: 'New message', nav: 'server:s1', channels: [9] }] }),
+        });
+        await w2.push();
+        expect(w2.shown[0].options.data).toEqual({ nav: 'server:s1' });
+        // And a malformed list is no list.
+        const idb3 = makeFakeIndexedDb();
+        await seed(idb3, CFG);
+        const w3 = loadWorker({
+            idb: idb3,
+            fetch: answering(200, { items: [{ tag: 'chan:s1', title: 'b', body: 'New message', nav: 'server:s1', channels: ['9', -1] }] }),
+        });
+        await w3.push();
+        expect(w3.shown[0].options.data).toEqual({ nav: 'server:s1' });
+    });
+
+    it('a conversation read and then written in again is replaced by its new notification, never closed under it', async () => {
+        const idb = makeFakeIndexedDb();
+        await seed(idb, CFG);
+        const w = loadWorker({
+            idb,
+            up: [['dm:c1', { nav: 'dm:c1' }], ['chan:s1', { nav: 'server:s1' }]],
+            fetch: answering(200, {
+                items: [
+                    { tag: 'dm:c1', title: 'alice sent you a message', body: 'New message', nav: 'dm:c1' },
+                    { tag: 'chan:s1', title: 'bob sent a message', body: 'New message', nav: 'server:s1', channels: [9] },
+                ],
+                read: [{ tag: 'dm:c1' }, { tag: 'chan:s1', channels: [7], all: true }],
+            }),
+        });
+        await w.push();
+        // A close on its way could take the new one with the same tag down.
+        expect(w.before.map(b => b.closeCalled)).toEqual([false, false]);
+        expect(w.live.filter(l => !l.closed).map(l => l.tag).sort()).toEqual(['chan:s1', 'dm:c1']);
+        // The whole server was read: the new one stands for its own channel
+        // alone, even over one that never said which channels it held.
+        expect(w.shown.find(s => s.options.tag === 'chan:s1')?.options.data).toEqual({ nav: 'server:s1', channels: [9] });
+    });
+
+    it('an answer from a server that says nothing of reads closes nothing', async () => {
+        const idb = makeFakeIndexedDb();
+        await seed(idb, CFG);
+        const w = loadWorker({
+            idb,
+            up: [['dm:c1', { nav: 'dm:c1' }]],
+            fetch: answering(200, { items: [{ tag: 'dm:c2', title: 'a', body: 'New message', nav: 'dm:c2' }] }),
+        });
+        await w.push();
+        expect(w.before[0].closeCalled).toBe(false);
+    });
+
+    for (const c of workerCases.cases) {
+        it("the page's rule, row by row: " + c.why, async () => {
+            const idb = makeFakeIndexedDb();
+            await seed(idb, CFG);
+            const w = loadWorker({ idb, up: [[c.tag, c.data]], fetch: answering(200, { items: [], read: [c.read] }) });
+            await w.push();
+            expect(w.before[0].closeCalled).toBe(c.closes);
+        });
+    }
 
     it('a tap focuses an open Púca window and hands it the target', async () => {
         const app = win('https://app.example.com/', false);

@@ -38,6 +38,19 @@
 // checks: one notification per message on both paths, and a reminder with no
 // sound that a click does not open.
 //
+// READ ON ANOTHER DEVICE (api/readElsewhere.ts, src/read_elsewhere.rs): with
+// the same conversation up, the frames the server sends when another device
+// of the account had a conversation in front of it (the shapes of
+// src/tests/fixtures/readElsewhere.json) arrive through the REAL socket client
+// (a stand-in WebSocket under it: its ServerFeatures latch and its dispatch)
+// and Chat's own listener, and must take away exactly that conversation's
+// toast (desktop, by key) or notification (web, a real close event), never
+// another's (CONTROLS: #random's, and a frame for another server). Seeing a
+// conversation here sends ConversationSeen in the fixture's bytes, once, and
+// nothing on a socket whose server did not confirm `read_elsewhere`
+// (CONTROL). NEGATIVE CONTROL: the 0.9.860 module, which has no listener,
+// keeps every toast through the same frames, so it fails.
+//
 // SAFE ON THE OWNER'S DESKTOP: headless FULL Chromium (Playwright's headless
 // shell refuses notifications) with NativeNotifications and
 // SystemNotifications switched off, so nothing is ever handed to Windows'
@@ -54,6 +67,7 @@
 import { chromium } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
 import { build } from 'esbuild';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -88,6 +102,35 @@ const AT_860 = await bundle(
     "export * from './tests/fixtures/desktopNotifyAt860'; export { consumePendingNav } from './api/mobileApp';",
     'Notify',
 );
+// The same modules with the read-elsewhere half and the real socket client
+// (and, for the control, 0.9.860's module beside the same socket client).
+const READ_NOW = await bundle(
+    "export * from './api/desktopNotify'; export * from './api/readElsewhere'; export { wsClient } from './api/websocket';",
+    'Notify',
+);
+const READ_AT_860 = await bundle(
+    "export * from './tests/fixtures/desktopNotifyAt860'; export { wsClient } from './api/websocket';",
+    'Notify',
+);
+const READ_FIXTURE = JSON.parse(readFileSync(join(src, 'tests', 'fixtures', 'readElsewhere.json'), 'utf8'));
+
+/** A stand-in WebSocket: opens at once, records what the page sends, and lets
+ *  the run hand the page a frame as the server would. Nothing reaches a
+ *  network. */
+const FAKE_WS = `(() => {
+    const socks = window.__socks = [];
+    class FakeWS {
+        constructor(url, protocols) {
+            this.url = url; this.protocols = protocols; this.readyState = 0; this.sent = [];
+            socks.push(this);
+            setTimeout(() => { this.readyState = 1; if (this.onopen) this.onopen({}); }, 0);
+        }
+        send(d) { this.sent.push(JSON.parse(d)); }
+        close() { this.readyState = 3; }
+    }
+    FakeWS.CONNECTING = 0; FakeWS.OPEN = 1; FakeWS.CLOSING = 2; FakeWS.CLOSED = 3;
+    window.WebSocket = FakeWS;
+})();`;
 
 // tauri-plugin-notification 2.4.0's own init script (src/init-iife.js,
 // Apache-2.0/MIT), verbatim but for its template flag, which Tauri sets on
@@ -224,7 +267,7 @@ const browser = await chromium.launch({
 });
 const ORIGIN = 'http://127.0.0.1:9/';
 
-async function openPage({ module, shell }) {
+async function openPage({ module, shell, socket = false }) {
     const context = await browser.newContext();
     await context.grantPermissions(['notifications'], { origin: ORIGIN });
     const page = await context.newPage();
@@ -234,6 +277,7 @@ async function openPage({ module, shell }) {
     // secure-enough context); nothing reaches the network.
     await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset=utf-8><title>notify</title><body>rig</body>' }));
     await page.addInitScript(CLOCK);
+    if (socket) await page.addInitScript(FAKE_WS);
     if (shell) {
         await page.addInitScript(FAKE_SHELL);
         await page.addInitScript(NOTIFICATION_PLUGIN_INIT);
@@ -401,6 +445,95 @@ for (const [name, module] of [['now', NOW], ['0.9.860 (control)', AT_860]]) {
             'NEGATIVE CONTROL web: 0.9.860 made one per message, tagged by title (one per author), so it fails',
             `(${notes.length} made, ${tags.size} tags: ${[...tags].join(' | ')})`);
     }
+    await context.close();
+}
+
+// ---- read on another device -----------------------------------------------------
+
+/** Connect the real socket client to the stand-in, its server confirming
+ *  `features`, and start Chat's own listener where the module has one. */
+async function startSocket(page, features) {
+    return page.evaluate(async (features) => {
+        const N = window.Notify;
+        await N.wsClient.connect('rig-token');
+        const sock = window.__socks.at(-1);
+        sock.onmessage({ data: JSON.stringify({ type: 'ServerFeatures', payload: { features } }) });
+        window.__deliver = async (frame) => {
+            sock.onmessage({ data: JSON.stringify(frame) });
+            await new Promise(r => setTimeout(r, 150));
+        };
+        window.__sent = () => sock.sent.filter(f => f.type === 'ConversationSeen');
+        if (typeof N.startReadElsewhere === 'function') N.startReadElsewhere(N.wsClient, (read) => { void N.takeAwayReadElsewhere(read); });
+        return typeof N.startReadElsewhere === 'function';
+    }, features);
+}
+const withIds = (frame, payload) => ({ ...frame, payload });
+
+for (const [name, module] of [['now', READ_NOW], ['0.9.860 (control)', READ_AT_860]]) {
+    const { page, context, errors } = await openPage({ module, shell: true, socket: true });
+    await playConversation(page);
+    const listening = await startSocket(page, ['presence', 'read_elsewhere']);
+    const centreNow = async () => [...judgeShell(await page.evaluate(() => window.__shell.calls)).centre.keys()].sort();
+    const before = await centreNow();
+    // Another device saw #general (channel 7 of s1), then the DM.
+    await page.evaluate((f) => window.__deliver(f), withIds(READ_FIXTURE.read_channel, { server_id: 's1', channel_ids: [7] }));
+    const afterChannel = await centreNow();
+    await page.evaluate((f) => window.__deliver(f), withIds(READ_FIXTURE.read_dm, { conversation_id: 'c1' }));
+    const afterDm = await centreNow();
+    // CONTROL: a frame for another server takes nothing of this one's.
+    await page.evaluate((f) => window.__deliver(f), withIds(READ_FIXTURE.read_server, { server_id: 's2', channel_ids: [8], whole_server: true }));
+    const afterOther = await centreNow();
+    const list = (k) => (k.length > 6 ? `${k.length} toasts` : k.join(' '));
+    console.log(`\n[desktop read elsewhere, ${name}] before ${list(before)} | channel read: ${list(afterChannel)} | DM read: ${list(afterDm)} | other server: ${list(afterOther)}`);
+    if (name === 'now') {
+        ck(listening && JSON.stringify(before) === JSON.stringify(['chan:s1:7', 'chan:s1:8', 'dm:c1']), 'read elsewhere, desktop: three toasts up to begin with', before.join(' '));
+        ck(JSON.stringify(afterChannel) === JSON.stringify(['chan:s1:8', 'dm:c1']), "read elsewhere, desktop: #general read on another device takes its toast away, and only it (#random's stays)", afterChannel.join(' '));
+        ck(JSON.stringify(afterDm) === JSON.stringify(['chan:s1:8']), 'read elsewhere, desktop: the DM read there takes its toast away', afterDm.join(' '));
+        ck(JSON.stringify(afterOther) === JSON.stringify(['chan:s1:8']), 'CONTROL read elsewhere, desktop: a read of another server takes nothing here', afterOther.join(' '));
+        ck((await page.evaluate(() => window.__sent())).length === 0, 'read elsewhere, desktop: taking them away told nobody (no echo)');
+        // Saying so: seen here, once, in the bytes the server parses.
+        await page.evaluate(() => { window.Notify.seeConversation('chan:s1:8'); window.Notify.seeConversation('chan:s1:8'); });
+        const sent = await page.evaluate(() => window.__sent());
+        const want = withIds(READ_FIXTURE.seen_channel, { channel_id: 8 });
+        ck(sent.length === 1 && JSON.stringify(sent[0]) === JSON.stringify(want), 'read elsewhere, desktop: #random seen here says so once, as ConversationSeen', JSON.stringify(sent));
+        ck(errors.length === 0, 'read elsewhere, desktop: no page error', errors.join(' | '));
+    } else {
+        ck(JSON.stringify(afterChannel) === JSON.stringify(before) && before.length === judgeShell(await page.evaluate(() => window.__shell.calls)).centre.size,
+            'NEGATIVE CONTROL read elsewhere, desktop: 0.9.860 keeps every toast through the same frames, so it fails',
+            `(${afterDm.length} of ${before.length} toasts left)`);
+    }
+    await context.close();
+}
+
+// CONTROL: a socket whose server did not confirm read_elsewhere is told
+// nothing by this page (an older server would answer an Error).
+{
+    const { page, context } = await openPage({ module: READ_NOW, shell: true, socket: true });
+    await startSocket(page, ['presence']);
+    await page.evaluate(() => { window.Notify.seeConversation('chan:s1:7'); window.Notify.seeConversation('dm:c1'); });
+    ck((await page.evaluate(() => window.__sent())).length === 0, 'CONTROL read elsewhere: nothing is said to a server that did not confirm it');
+    await context.close();
+}
+
+// The web app: a real Chromium Notification per conversation, closed by the
+// read on another device through its real close event.
+{
+    const { page, context, errors } = await openPage({ module: READ_NOW, shell: false, socket: true });
+    await playConversation(page);
+    await page.waitForTimeout(300);
+    await startSocket(page, ['read_elsewhere']);
+    await page.evaluate((f) => window.__deliver(f), withIds(READ_FIXTURE.read_channel, { server_id: 's1', channel_ids: [7] }));
+    await page.evaluate((f) => window.__deliver(f), withIds(READ_FIXTURE.read_dm, { conversation_id: 'c1' }));
+    await page.waitForTimeout(300);
+    const state = await page.evaluate(() => {
+        const last = (tag) => window.__notes.filter(n => n.tag === tag).at(-1);
+        return Object.fromEntries(['chan:s1:7', 'chan:s1:8', 'dm:c1'].map(t => [t, last(t) ? { shown: last(t).shown, closed: last(t).closed } : null]));
+    });
+    console.log(`\n[web read elsewhere] ${JSON.stringify(state)}`);
+    ck(state['chan:s1:7']?.shown && state['chan:s1:7']?.closed, 'read elsewhere, web: #general read on another device closed its notification (close event)');
+    ck(state['dm:c1']?.shown && state['dm:c1']?.closed, 'read elsewhere, web: and the DM read there closed its');
+    ck(state['chan:s1:8']?.shown && !state['chan:s1:8']?.closed, "CONTROL read elsewhere, web: #random's, not read anywhere, is still up");
+    ck(errors.length === 0, 'read elsewhere, web: no page error', errors.join(' | '));
     await context.close();
 }
 

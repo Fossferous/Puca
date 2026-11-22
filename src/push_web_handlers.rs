@@ -152,6 +152,34 @@ pub struct PendingItem {
     pub body: String,
     /// Where a tap lands — Chat.tsx's nav targets.
     pub nav: String,
+    /// A channel item ('chan:<server>', one per server like Android's): the
+    /// ids of that server's channels whose messages it stands for, so a read
+    /// of them on another device can close it, and a read of only some of
+    /// them does not (`PendingRead`). Ids only. Empty for anything else.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<i64>,
+}
+
+/// A conversation read on another device of the account since this browser's
+/// worker last asked (src/read_elsewhere.rs): the worker closes what it shows
+/// for it before it shows anything new. `tag` is the notification's: a DM's
+/// 'dm:<conversation>' closes outright; a channel read is 'chan:<server>'
+/// with the `channels` read, and closes a notification only if every channel
+/// it stands for was read (`all`: the whole server was marked read).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PendingRead {
+    pub tag: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<i64>,
+    #[serde(skip_serializing_if = "crate::protocol::is_false")]
+    pub all: bool,
+}
+
+/// What `/push/web/pending` answers: what to show, and what was read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PendingAnswer {
+    pub items: Vec<PendingItem>,
+    pub read: Vec<PendingRead>,
 }
 
 fn secret_hash(secret: &str) -> String {
@@ -178,11 +206,61 @@ fn display(name: &str) -> String {
 /// frames never notify, a blocked author never notifies (except a clip
 /// prompt, which names nobody), a muted server or channel never notifies, one
 /// notification per conversation, and a DirectMessage's `content` is never
-/// read.
+/// read. (The route answers `pending_answer`, which carries this and `read`.)
+#[cfg(test)]
 pub fn pending_items(frames: &[ServerMessage], me: UserId, gates: &WebGates) -> Vec<PendingItem> {
+    pending_answer(frames, me, gates).items
+}
+
+/// [`pending_items`] and what was read since (`PendingRead`). A message whose
+/// conversation was read on another device AFTER it is not shown: the
+/// person has seen it. Unless nothing else is left to show: the push that
+/// woke this worker has promised a notification (iOS revokes a subscription
+/// whose pushes show none), and the message that rang it can be read at the
+/// desk in the second before the worker asks; "alice sent you a message" then
+/// says more than "New activity in Púca". Every read in the window is
+/// answered, whatever came after it, so the worker can close what it showed at
+/// an earlier wake (all of which is older than anything here). Scans the whole
+/// window (it is bounded, `AppState::WEB_PUSH_LOG_CAP`), so a channel item
+/// stands for every channel of its server with a message here, not only its
+/// newest.
+pub fn pending_answer(frames: &[ServerMessage], me: UserId, gates: &WebGates) -> PendingAnswer {
     let mut out: Vec<PendingItem> = Vec::new();
+    // What a read took out, kept apart by the same rules, for when it is all.
+    let mut read_out: Vec<PendingItem> = Vec::new();
+    let mut read: Vec<PendingRead> = Vec::new();
+    let mut read_dms: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut read_channels: std::collections::HashSet<i64> = std::collections::HashSet::new();
     for frame in frames.iter().rev() {
         let item = match frame {
+            ServerMessage::ConversationRead { server_id, channel_ids, whole_server, conversation_id } => {
+                if let Some(conv) = conversation_id {
+                    read_dms.insert(conv.as_str());
+                    let tag = format!("dm:{conv}");
+                    if !read.iter().any(|r| r.tag == tag) {
+                        read.push(PendingRead { tag, channels: Vec::new(), all: false });
+                    }
+                }
+                if let Some(server) = server_id {
+                    read_channels.extend(channel_ids.iter().copied());
+                    let tag = format!("chan:{server}");
+                    let at = match read.iter().position(|r| r.tag == tag) {
+                        Some(i) => i,
+                        None => {
+                            read.push(PendingRead { tag, channels: Vec::new(), all: false });
+                            read.len() - 1
+                        }
+                    };
+                    let entry = &mut read[at];
+                    entry.all |= *whole_server;
+                    for c in channel_ids {
+                        if !entry.channels.contains(c) {
+                            entry.channels.push(*c);
+                        }
+                    }
+                }
+                continue;
+            }
             ServerMessage::MessageNotification { server_id, channel_id, author, .. } => {
                 if author.id == me
                     || gates.blocked_ids.contains(&author.id)
@@ -191,12 +269,27 @@ pub fn pending_items(frames: &[ServerMessage], me: UserId, gates: &WebGates) -> 
                 {
                     continue;
                 }
-                PendingItem {
-                    tag: format!("chan:{server_id}"),
-                    title: format!("{} sent a message", display(&author.username)),
-                    body: GENERIC_BODY.into(),
-                    nav: format!("server:{server_id}"),
+                let was_read = read_channels.contains(channel_id);
+                let list = if was_read { &mut read_out } else { &mut out };
+                let tag = format!("chan:{server_id}");
+                if let Some(taken) = list.iter_mut().find(|o| o.tag == tag) {
+                    // An older message of the same server: the item (the
+                    // newest's words) stands for its channel too.
+                    if !taken.channels.contains(channel_id) {
+                        taken.channels.push(*channel_id);
+                    }
+                    continue;
                 }
+                (
+                    was_read,
+                    PendingItem {
+                        tag,
+                        title: format!("{} sent a message", display(&author.username)),
+                        body: GENERIC_BODY.into(),
+                        nav: format!("server:{server_id}"),
+                        channels: vec![*channel_id],
+                    },
+                )
             }
             // `content` is deliberately not bound: it is ciphertext, and even
             // decrypted it would not belong on a lock screen.
@@ -204,30 +297,43 @@ pub fn pending_items(frames: &[ServerMessage], me: UserId, gates: &WebGates) -> 
                 if sender.id == me || gates.blocked_ids.contains(&sender.id) {
                     continue;
                 }
-                PendingItem {
-                    tag: format!("dm:{conversation_id}"),
-                    title: format!("{} sent you a message", display(&sender.username)),
-                    body: GENERIC_BODY.into(),
-                    nav: format!("dm:{conversation_id}"),
-                }
+                (
+                    read_dms.contains(conversation_id.as_str()),
+                    PendingItem {
+                        tag: format!("dm:{conversation_id}"),
+                        title: format!("{} sent you a message", display(&sender.username)),
+                        body: GENERIC_BODY.into(),
+                        nav: format!("dm:{conversation_id}"),
+                        channels: Vec::new(),
+                    },
+                )
             }
-            ServerMessage::ClipPending { clip_id } | ServerMessage::ClipProposed { clip_id, .. } => PendingItem {
-                tag: format!("clip:{clip_id}"),
-                title: CLIP_TITLE.into(),
-                body: CONSENT_BODY.into(),
-                nav: format!("clip:{clip_id}"),
-            },
+            ServerMessage::ClipPending { clip_id } | ServerMessage::ClipProposed { clip_id, .. } => (
+                false,
+                PendingItem {
+                    tag: format!("clip:{clip_id}"),
+                    title: CLIP_TITLE.into(),
+                    body: CONSENT_BODY.into(),
+                    nav: format!("clip:{clip_id}"),
+                    channels: Vec::new(),
+                },
+            ),
             _ => continue,
         };
-        if out.iter().any(|o| o.tag == item.tag) {
+        let (was_read, item) = item;
+        let list = if was_read { &mut read_out } else { &mut out };
+        if list.iter().any(|o| o.tag == item.tag) {
             continue; // newest already taken for this conversation
         }
-        out.push(item);
-        if out.len() == MAX_ITEMS {
-            break;
+        if list.len() == MAX_ITEMS {
+            continue; // full, but the reads and coverage further back still count
         }
+        list.push(item);
     }
-    out
+    // Everything here was read elsewhere: the push still shows something,
+    // and the worker does not close a tag it is showing again.
+    let items = if out.is_empty() { read_out } else { out };
+    PendingAnswer { items, read }
 }
 
 /// GET /push/web/key — public. `null` means this deployment has no VAPID key
@@ -497,10 +603,10 @@ pub async fn pending(State(state): State<Arc<AppState>>, Json(req): Json<Pending
     // they could see its channel, and a deny, a kick or a block may have landed since. The same
     // re-check the Android delivery socket runs on its parked frames (ws::still_entitled).
     let frames = crate::ws::still_entitled(&state, user_id, state.web_push_unseen(user_id, req.id, &sid)).await;
-    let items = pending_items(&frames, user_id, &gates);
+    let PendingAnswer { items, read } = pending_answer(&frames, user_id, &gates);
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "items": items })),
+        Json(serde_json::json!({ "items": items, "read": read })),
     )
         .into_response()
 }
@@ -544,12 +650,14 @@ mod tests {
                     title: "alice sent you a message".into(),
                     body: "New message".into(),
                     nav: "dm:conv-9".into(),
+                    channels: vec![],
                 },
                 PendingItem {
                     tag: "chan:srv-1".into(),
                     title: "bob sent a message".into(),
                     body: "New message".into(),
                     nav: "server:srv-1".into(),
+                    channels: vec![5],
                 },
             ],
             "newest first, Android's titles and keys"
@@ -590,6 +698,7 @@ mod tests {
                 title: "Approval needed".into(),
                 body: "Open Púca to approve or decline".into(),
                 nav: "clip:clip-7".into(),
+                channels: vec![],
             }]
         );
     }
@@ -611,6 +720,130 @@ mod tests {
         let items = pending_items(&frames, 1, &WebGates::default());
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "new-name sent you a message");
+    }
+
+    fn read_dm(conv: &str) -> ServerMessage {
+        ServerMessage::ConversationRead { server_id: None, channel_ids: vec![], whole_server: false, conversation_id: Some(conv.into()) }
+    }
+
+    fn read_chan(server: &str, channels: &[i64], whole_server: bool) -> ServerMessage {
+        ServerMessage::ConversationRead {
+            server_id: Some(server.into()),
+            channel_ids: channels.to_vec(),
+            whole_server,
+            conversation_id: None,
+        }
+    }
+
+    fn tags(items: &[PendingItem]) -> Vec<&str> {
+        items.iter().map(|i| i.tag.as_str()).collect()
+    }
+
+    /// A conversation read on another device (src/read_elsewhere.rs) after a
+    /// message of it: that message is not shown (the person has seen it), and
+    /// the read is answered so the worker closes what it showed of it. A
+    /// message AFTER the read is news again. Ids only, never words.
+    #[test]
+    fn a_conversation_read_elsewhere_is_not_shown_and_is_answered_as_read() {
+        // Oldest first, as the log holds them.
+        let frames = vec![
+            dm("c1", 2, "alice", "SECRET"),
+            chan("s1", 5, 3, "bob"),
+            chan("s1", 6, 3, "carol"),
+            read_dm("c1"),
+            read_chan("s1", &[5], false),
+            dm("c2", 2, "alice", "SECRET"),
+        ];
+        let a = pending_answer(&frames, 1, &WebGates::default());
+        assert_eq!(tags(&a.items), vec!["dm:c2", "chan:s1"], "the read DM is not shown; the server still is, for channel 6");
+        assert_eq!(a.items[1].channels, vec![6], "and it stands for channel 6 alone: 5 was read");
+        assert_eq!(a.items[1].title, "carol sent a message");
+        assert_eq!(
+            a.read,
+            vec![
+                PendingRead { tag: "chan:s1".into(), channels: vec![5], all: false },
+                PendingRead { tag: "dm:c1".into(), channels: vec![], all: false },
+            ]
+        );
+        let json = serde_json::to_string(&serde_json::json!({ "items": a.items, "read": a.read })).unwrap();
+        assert!(!json.contains("SECRET"), "{json}");
+
+        // A message after its conversation was read is shown again.
+        let a = pending_answer(&[read_dm("c1"), dm("c1", 2, "alice", "x")], 1, &WebGates::default());
+        assert_eq!(tags(&a.items), vec!["dm:c1"]);
+        assert_eq!(a.read.len(), 1, "and the read is still answered: it closes the one shown before");
+
+        // A whole server marked read, beside something new elsewhere: nothing
+        // of it shown, and `all`.
+        let frames = vec![
+            chan("s1", 5, 3, "bob"),
+            chan("s1", 6, 3, "bob"),
+            read_chan("s1", &[5, 6], true),
+            dm("c3", 2, "alice", "x"),
+        ];
+        let a = pending_answer(&frames, 1, &WebGates::default());
+        assert_eq!(tags(&a.items), vec!["dm:c3"]);
+        assert_eq!(a.read, vec![PendingRead { tag: "chan:s1".into(), channels: vec![5, 6], all: true }]);
+        let wire = serde_json::to_value(&a.read[0]).unwrap();
+        assert_eq!(wire, serde_json::json!({ "tag": "chan:s1", "channels": [5, 6], "all": true }));
+        let dm_wire = serde_json::to_value(PendingRead { tag: "dm:c1".into(), channels: vec![], all: false }).unwrap();
+        assert_eq!(dm_wire, serde_json::json!({ "tag": "dm:c1" }), "a DM's read is its tag alone");
+
+        // CONTROL: with no read, the same frames show both.
+        let a = pending_answer(&frames[..2], 1, &WebGates::default());
+        assert_eq!(tags(&a.items), vec!["chan:s1"]);
+        assert!(a.read.is_empty());
+    }
+
+    /// The message that rang the push, read at the desk in the second before
+    /// the worker asked: the push has promised a notification (iOS revokes a
+    /// subscription whose pushes show none), so it is named rather than
+    /// "New activity in Púca", and only when nothing unread is left to show.
+    #[test]
+    fn when_everything_was_read_elsewhere_the_push_still_names_who() {
+        let frames = vec![dm("c1", 2, "alice", "x"), read_dm("c1")];
+        let a = pending_answer(&frames, 1, &WebGates::default());
+        assert_eq!(tags(&a.items), vec!["dm:c1"], "named, not the generic text");
+        assert_eq!(a.items[0].title, "alice sent you a message");
+        assert_eq!(a.read.len(), 1, "the read is still answered (the worker keeps a tag it shows again)");
+
+        let frames = vec![chan("s1", 5, 3, "bob"), chan("s1", 6, 3, "carol"), read_chan("s1", &[5, 6], true)];
+        let a = pending_answer(&frames, 1, &WebGates::default());
+        assert_eq!(tags(&a.items), vec!["chan:s1"]);
+        assert_eq!(a.items[0].title, "carol sent a message");
+
+        // CONTROL: with anything unread beside it, the read one is not shown.
+        let frames = vec![dm("c1", 2, "alice", "x"), read_dm("c1"), dm("c2", 4, "dave", "x")];
+        assert_eq!(tags(&pending_answer(&frames, 1, &WebGates::default()).items), vec!["dm:c2"]);
+        // And gates still apply to what is taken back: a muted or blocked
+        // read message is not shown either.
+        let gates = WebGates { muted_servers: vec!["s1".into()], muted_channels: vec![], blocked_ids: vec![2] };
+        let frames = vec![dm("c1", 2, "alice", "x"), chan("s1", 5, 3, "bob"), read_dm("c1"), read_chan("s1", &[5], false)];
+        assert!(pending_answer(&frames, 1, &gates).items.is_empty());
+    }
+
+    /// A channel item (one per server, like Android's) stands for every
+    /// channel of its server with a message in the window, even past the cap
+    /// of four, so a read of one of them cannot close what another still
+    /// needs.
+    #[test]
+    fn a_channel_item_stands_for_every_channel_of_its_server() {
+        let frames = vec![
+            chan("s1", 5, 3, "a"),
+            chan("s1", 6, 3, "a"),
+            chan("s2", 1, 3, "a"),
+            chan("s3", 1, 3, "a"),
+            chan("s4", 1, 3, "a"),
+            chan("s5", 1, 3, "a"),
+            chan("s1", 5, 3, "a"),
+        ];
+        let a = pending_answer(&frames, 1, &WebGates::default());
+        assert_eq!(tags(&a.items), vec!["chan:s1", "chan:s5", "chan:s4", "chan:s3"]);
+        assert_eq!(a.items[0].channels, vec![5, 6], "channel 6's message is older than the cap reached");
+        // A read further back than the cap is still answered.
+        let mut frames = frames;
+        frames.insert(0, read_dm("c9"));
+        assert_eq!(pending_answer(&frames, 1, &WebGates::default()).read.len(), 1);
     }
 
     #[test]

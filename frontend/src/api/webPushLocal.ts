@@ -154,6 +154,59 @@ export async function closeWorkerNotifications(): Promise<void> {
     } catch { /* no worker: none shown */ }
 }
 
+/**
+ * A conversation read (on another device of the account, or here) as the push
+ * worker's notifications are tagged: 'dm:<conversation>', or 'chan:<server>'
+ * with the channels read (`all`: the whole server was marked read). The same
+ * shape `/push/web/pending` answers in `read` (src/push_web_handlers.rs,
+ * PendingRead).
+ */
+export interface WorkerRead {
+    tag: string;
+    channels?: number[];
+    all?: boolean;
+}
+
+/**
+ * May `read` close a worker notification tagged `tag` that carries `data`?
+ * public/sw.js has the same rule (closableByRead), pinned case by case by
+ * the same table in webPushWorker.test.ts. A DM's closes outright. A server's
+ * notification (one per server, like Android's) stands for the channels in
+ * its `data.channels`, and closes only if every one of them was read, or the
+ * whole server was; one shown by a worker from before it said which
+ * channels (no list) closes only for the whole server.
+ */
+export function workerNotificationClosable(tag: string, data: unknown, read: WorkerRead): boolean {
+    if (tag !== read.tag) return false;
+    if (tag.startsWith('dm:')) return true;
+    if (!tag.startsWith('chan:')) return false;
+    if (read.all === true) return true;
+    const covered = data && typeof data === 'object' ? (data as { channels?: unknown }).channels : undefined;
+    if (!Array.isArray(covered) || covered.length === 0) return false;
+    const readIds = read.channels ?? [];
+    return covered.every((c) => readIds.includes(c as number));
+}
+
+/**
+ * Close what the push worker shows for a conversation read: on another
+ * device (api/readElsewhere.ts), or on this page (desktopNotify.ts,
+ * `seeConversation`). Local; quiet where there is no worker. Settles with how
+ * many it closed.
+ */
+export async function closeWorkerNotificationsFor(read: WorkerRead): Promise<number> {
+    let closed = 0;
+    try {
+        if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return 0;
+        const reg = await navigator.serviceWorker.getRegistration(SW_SCOPE);
+        const shown = (await reg?.getNotifications({ tag: read.tag })) ?? [];
+        for (const n of shown) {
+            if (!workerNotificationClosable(n.tag, n.data, read)) continue;
+            try { n.close(); closed++; } catch { /* already gone */ }
+        }
+    } catch { /* no worker: none shown */ }
+    return closed;
+}
+
 // ---- what this page told its server (in memory, this page only) ----------
 
 let toldAwayForPush = false;

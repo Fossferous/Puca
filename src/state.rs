@@ -267,6 +267,26 @@ pub type UserId = i64;
 /// Room identifier (channel or voice room)
 pub type RoomId = String;
 
+/// Who read a conversation, as `AppState::send_read_elsewhere` leaves it out:
+/// the connection a `ConversationSeen` came on, or the session (JWT `sid`) of
+/// a REST read, which knows no socket.
+#[derive(Debug, Clone, Copy)]
+pub enum ReadBy<'a> {
+    Conn(u64),
+    Session(&'a str),
+}
+
+/// Two `ConversationRead`s that say the same thing (`web_push_record_read`).
+fn same_read(a: &ServerMessage, b: &ServerMessage) -> bool {
+    match (a, b) {
+        (
+            ServerMessage::ConversationRead { server_id: s1, channel_ids: c1, whole_server: w1, conversation_id: d1 },
+            ServerMessage::ConversationRead { server_id: s2, channel_ids: c2, whole_server: w2, conversation_id: d2 },
+        ) => s1 == s2 && c1 == c2 && w1 == w2 && d1 == d2,
+        _ => false,
+    }
+}
+
 /// A connected WebSocket session (one per live connection; keyed by user in
 /// `AppState.sessions`, so the user id lives on the map key).
 #[derive(Debug)]
@@ -346,6 +366,12 @@ pub struct Session {
     /// only as the FIRST (`carry_conn_push_away`): later, the connection has
     /// been heard on screen, and its browser's away moment must move.
     pub push_reported: bool,
+    /// Announced `read_elsewhere` (`crate::presence::CAP_READ_ELSEWHERE`):
+    /// the only connections that are sent `ServerMessage::ConversationRead`
+    /// (`send_read_elsewhere`). Never a delivery socket: the Android app's
+    /// native socket reads no such frame (docs/SECURITY_MODEL.md, *Read on
+    /// another device*).
+    pub read_elsewhere: bool,
 }
 
 /// One continuous stretch of a user's MEMBERSHIP of a voice room. `left_ms` is
@@ -2024,6 +2050,7 @@ impl AppState {
             games: false,
             push_away: false,
             push_reported: false,
+            read_elsewhere: false,
         });
         if !delivery {
             // Under this shard lock: see PresenceRegistry::ensure.
@@ -2055,6 +2082,47 @@ impl AppState {
                 s.games = games && !s.delivery;
             }
         }
+    }
+
+    /// Record whether this connection announced `read_elsewhere` (`?caps=`).
+    /// Called on connect beside `set_conn_games`, before anything is sent to
+    /// it. A delivery socket is never marked.
+    pub fn set_conn_read_elsewhere(&self, user_id: UserId, conn_id: u64, on: bool) {
+        if let Some(mut sessions) = self.sessions.get_mut(&user_id) {
+            if let Some(s) = sessions.iter_mut().find(|s| s.conn_id == conn_id) {
+                s.read_elsewhere = on && !s.delivery;
+            }
+        }
+    }
+
+    /// Tell the account's OTHER connections that a conversation was read on
+    /// one of its devices (`ServerMessage::ConversationRead`). Only to
+    /// connections that announced `read_elsewhere` (an older client is never
+    /// handed a frame it does not know), never a delivery socket, never the
+    /// one that read: `ReadBy::Conn` when the read came over a socket,
+    /// `ReadBy::Session` when it came over REST, which knows the session and
+    /// not the socket (every connection of that session is left out, so
+    /// another tab of the same browser is not told either). Never anybody
+    /// else's connections: `user_id` is the reader. Returns how many it
+    /// reached.
+    pub fn send_read_elsewhere(&self, user_id: UserId, by: ReadBy<'_>, msg: ServerMessage) -> usize {
+        let Some(sessions) = self.sessions.get(&user_id) else {
+            return 0;
+        };
+        let mut reached = 0;
+        for s in sessions.iter().filter(|s| s.read_elsewhere && !s.delivery) {
+            let reader = match by {
+                ReadBy::Conn(c) => s.conn_id == c,
+                ReadBy::Session(sid) => s.sid == sid,
+            };
+            if reader {
+                continue;
+            }
+            if s.tx.try_send(msg.clone()).is_ok() {
+                reached += 1;
+            }
+        }
+        reached
     }
 
     /// Whether `conn_id` may be sent Game* frames: live, visible, and it
@@ -3275,6 +3343,37 @@ impl AppState {
         }
         q.push_back((seq, Instant::now(), msg));
         Some(seq)
+    }
+
+    /// Log a `ConversationRead` for a watched user, so a browser woken later
+    /// closes what its worker showed for that conversation
+    /// (push_web_handlers.rs, `pending_answer`). Logged only when it can
+    /// close something: the newest frame in the log it covers is a message
+    /// (`ServerMessage::read_covers`), not the same read again. So reads take
+    /// at most one place per message in the bounded log and never push out
+    /// what they could not close. `None` when not logged.
+    pub fn web_push_record_read(&self, user_id: UserId, read: ServerMessage) -> Option<u64> {
+        if !self.web_push_watched(user_id) || !matches!(read, ServerMessage::ConversationRead { .. }) {
+            return None;
+        }
+        let worth = {
+            let q = self.web_push_log.get(&user_id)?;
+            let mut worth = false;
+            for (_, at, m) in q.iter().rev() {
+                if at.elapsed() >= Self::UNDELIVERED_TTL {
+                    break; // older still: expired too
+                }
+                if read.read_covers(m) {
+                    worth = true;
+                    break;
+                }
+                if same_read(m, &read) {
+                    break; // logged since its last message already
+                }
+            }
+            worth
+        }; // the shard guard is released before web_push_record takes it again
+        if worth { self.web_push_record(user_id, read) } else { None }
     }
 
     /// Is the browser that holds session `sid` PRESENT for Web Push: does it

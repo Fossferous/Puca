@@ -346,6 +346,28 @@ pub enum ClientMessage {
         carried: bool,
     },
 
+    /// Read elsewhere (capability `read_elsewhere`, see
+    /// `crate::presence::ClientCaps`): the conversation is on THIS device's
+    /// screen with its window in front of the person, the moment the client
+    /// takes that conversation's own notification away
+    /// (frontend/src/api/desktopNotify.ts, `seeConversation`). Exactly one of
+    /// the two: a channel by id, or a DM by conversation id. The server checks
+    /// that the account may read it (VIEW on the channel; a participant of
+    /// the DM) and tells the account's OTHER connections
+    /// (`ServerMessage::ConversationRead`), so their notification for it goes
+    /// too. It moves no read cursor (`POST /channels/:id/read` does that, and
+    /// it also runs with nobody looking: a desktop app starting in the tray).
+    /// Sent only on a socket whose server confirmed `read_elsewhere` in
+    /// `ServerFeatures`; never answered, never an Error (a refusal is
+    /// silence). Shapes pinned by
+    /// frontend/src/tests/fixtures/readElsewhere.json.
+    ConversationSeen {
+        #[serde(default)]
+        channel_id: Option<i64>,
+        #[serde(default)]
+        conversation_id: Option<String>,
+    },
+
     // --- Games: Poker and Blackjack in a voice call (docs/GAMES.md, *Frames*;
     // the pieces are in crate::games_wire). Sent ONLY on a socket whose server
     // confirmed `games` in ServerFeatures — an older server answers an unknown
@@ -780,6 +802,32 @@ pub enum ServerMessage {
     /// nothing until this arrives, per socket. Shape pinned by
     /// `frontend/src/tests/fixtures/serverFeatures.json`.
     ServerFeatures { features: Vec<String> },
+
+    /// Read elsewhere: another device of THIS account has the conversation in
+    /// front of its person, so this one takes away its notification for it
+    /// (frontend/src/api/readElsewhere.ts). Sent ONLY to the same account's
+    /// connections that announced `read_elsewhere` in `/ws?caps=`, never to
+    /// the connection (or, for a REST read, the session) that read it, never
+    /// to anybody else, and never through a relay: it rides the account's own
+    /// sockets, and a Web Push still carries nothing but the constant (a woken
+    /// worker learns of it from `/push/web/pending`, push_web_handlers.rs).
+    /// Ids only: no content, no sender, no count. Three shapes:
+    /// - a channel was seen: `server_id` and `channel_ids: [id]`
+    ///   (`ClientMessage::ConversationSeen`);
+    /// - a whole server was marked read (`POST /servers/:id/read`):
+    ///   `server_id`, every channel it marked, and `whole_server: true`;
+    /// - a DM was seen: `conversation_id`.
+    /// Shapes pinned by frontend/src/tests/fixtures/readElsewhere.json.
+    ConversationRead {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        server_id: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        channel_ids: Vec<i64>,
+        #[serde(skip_serializing_if = "is_false")]
+        whole_server: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        conversation_id: Option<String>,
+    },
 
     // --- Games (docs/GAMES.md, *Frames*; pieces in crate::games_wire). Sent
     // ONLY to connections that announced `games` in `/ws?caps=` and are in
@@ -1241,6 +1289,26 @@ pub(crate) fn is_true(b: &bool) -> bool {
 /// serde skip predicate: leave a `false` flag off the wire.
 pub(crate) fn is_false(b: &bool) -> bool {
     !*b
+}
+
+impl ServerMessage {
+    /// Does this `ConversationRead` cover `msg`, a notification frame that
+    /// came before it: is that message's conversation the one that was read?
+    /// A DM by its conversation, a channel message by its channel (named in
+    /// `channel_ids` under the same server). False for anything else on
+    /// either side: a clip prompt is never "read".
+    pub fn read_covers(&self, msg: &ServerMessage) -> bool {
+        let ServerMessage::ConversationRead { server_id, channel_ids, conversation_id, .. } = self else {
+            return false;
+        };
+        match msg {
+            ServerMessage::DirectMessage { conversation_id: c, .. } => conversation_id.as_deref() == Some(c.as_str()),
+            ServerMessage::MessageNotification { server_id: s, channel_id, .. } => {
+                server_id.as_deref() == Some(s.as_str()) && channel_ids.contains(channel_id)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]

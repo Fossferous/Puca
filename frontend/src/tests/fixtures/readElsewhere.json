@@ -1,0 +1,7 @@
+{
+  "seen_channel": { "type": "ConversationSeen", "payload": { "channel_id": 42 } },
+  "seen_dm": { "type": "ConversationSeen", "payload": { "conversation_id": "conv-1" } },
+  "read_channel": { "type": "ConversationRead", "payload": { "server_id": "srv-1", "channel_ids": [42] } },
+  "read_server": { "type": "ConversationRead", "payload": { "server_id": "srv-1", "channel_ids": [42, 43], "whole_server": true } },
+  "read_dm": { "type": "ConversationRead", "payload": { "conversation_id": "conv-1" } }
+}

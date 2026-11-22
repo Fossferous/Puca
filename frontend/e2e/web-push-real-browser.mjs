@@ -172,7 +172,7 @@ const app = await listen((req, res) => {
 });
 
 // The user's own server, on ANOTHER origin, as in production.
-const apiState = { mode: 'ok', seen: [] };
+const apiState = { mode: 'ok', seen: [], answer: null };
 const api = await listen((req, res) => {
     const cors = {
         'Access-Control-Allow-Origin': app.origin,
@@ -188,7 +188,7 @@ const api = await listen((req, res) => {
         if (apiState.mode === 'down') { res.writeHead(503, cors); return res.end('down'); }
         if (apiState.mode === 'gone') { res.writeHead(410, cors); return res.end('gone'); }
         res.writeHead(200, { ...cors, 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
+        res.end(JSON.stringify(apiState.answer ?? {
             items: [{ tag: 'dm:conv-1', title: 'alice sent you a message', body: 'New message', nav: 'dm:conv-1' }],
         }));
     });
@@ -296,10 +296,19 @@ const shown = () => page.evaluate(async () => {
     const r = await navigator.serviceWorker.getRegistration('/');
     return (await r.getNotifications()).map((n) => ({ title: n.title, body: n.body, tag: n.tag, nav: n.data?.nav ?? null }));
 });
+// Settles only once Chromium has taken them down: close() returns before it
+// has, and a close still on its way can take the NEXT notification with the
+// same tag with it (the generic one, two sections apart, went that way).
 const closeAll = () => page.evaluate(async () => {
     for (const s of ['/', '/notes/']) {
         const r = await navigator.serviceWorker.getRegistration(s);
         for (const n of await r.getNotifications()) n.close();
+    }
+    for (let i = 0; i < 50; i++) {
+        let left = 0;
+        for (const s of ['/', '/notes/']) left += (await (await navigator.serviceWorker.getRegistration(s)).getNotifications()).length;
+        if (left === 0) break;
+        await new Promise((r) => setTimeout(r, 50));
     }
 });
 async function waitShown(n) {
@@ -356,7 +365,7 @@ await writeConfig(null);
 const before = apiState.seen.length;
 await wake();
 got = await waitShown(1);
-ck(got.length === 1 && got[0].body === 'New activity in Púca', 'no config shows the generic notification');
+ck(got.length === 1 && got[0].body === 'New activity in Púca', 'no config shows the generic notification', JSON.stringify(got));
 ck(apiState.seen.length === before, 'and asks nobody');
 await closeAll();
 
@@ -424,6 +433,76 @@ for (const [who, p] of [['Púca’s page', page], ['Púca Notes’ page', notesP
     ck(left.length === 0, `${who}: its sign-out closes it`, JSON.stringify(left));
     await closeAll();
 }
+
+// 6c. Read on another device (src/read_elsewhere.rs). A read is never pushed
+// (a push must show a notification), so the worker hears of one at its next
+// wake: the answer's `read` names what the account had in front of it on
+// another device since, and the REAL worker closes those notifications BEFORE
+// it shows what is new; a server's (one per server) only if every channel it
+// stands for was read, which it now records in the notification's data. Then
+// the page's own closer (api/webPushLocal.ts closeWorkerNotificationsFor, what
+// a ConversationRead frame or a sighting runs when the page is up) closes the
+// rest by tag through Chromium's real getNotifications. CONTROLS: a server's
+// notification with an unread channel stays, and a read of a conversation
+// nothing showed closes nothing.
+const shownFull = () => page.evaluate(async () => {
+    const r = await navigator.serviceWorker.getRegistration('/');
+    return (await r.getNotifications()).map((n) => ({ tag: n.tag, data: n.data ?? null })).sort((a, b) => a.tag.localeCompare(b.tag));
+});
+await writeConfig(CFG);
+apiState.mode = 'ok';
+apiState.answer = {
+    items: [
+        { tag: 'dm:conv-1', title: 'alice sent you a message', body: 'New message', nav: 'dm:conv-1' },
+        { tag: 'chan:srv-1', title: 'bob sent a message', body: 'New message', nav: 'server:srv-1', channels: [7] },
+        { tag: 'chan:srv-3', title: 'carol sent a message', body: 'New message', nav: 'server:srv-3', channels: [7, 8] },
+    ],
+};
+await wake();
+let up = await waitShown(3);
+let full = await shownFull();
+ck(up.length === 3, 'read elsewhere: the first wake shows a DM and two servers', JSON.stringify(up));
+ck(JSON.stringify(full.find((n) => n.tag === 'chan:srv-3')?.data) === JSON.stringify({ nav: 'server:srv-3', channels: [7, 8] }),
+    "read elsewhere: a server's notification records the channels it stands for, through Chromium's own data", JSON.stringify(full));
+apiState.answer = {
+    items: [{ tag: 'dm:conv-2', title: 'dave sent you a message', body: 'New message', nav: 'dm:conv-2' }],
+    read: [{ tag: 'dm:conv-1' }, { tag: 'chan:srv-1', channels: [7] }, { tag: 'chan:srv-3', channels: [7] }, { tag: 'dm:conv-9' }],
+};
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if (full.some((n) => n.tag === 'dm:conv-2')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+await new Promise((r) => setTimeout(r, 300));
+full = await shownFull();
+const tagsNow = full.map((n) => n.tag).join(' ');
+ck(!full.some((n) => n.tag === 'dm:conv-1'), 'read elsewhere: the next wake closes the DM read on another device', tagsNow);
+ck(!full.some((n) => n.tag === 'chan:srv-1'), "read elsewhere: and the server's notification whose one channel was read", tagsNow);
+ck(full.some((n) => n.tag === 'chan:srv-3'), "CONTROL read elsewhere: a server's notification with a channel still unread (8) stays", tagsNow);
+ck(full.some((n) => n.tag === 'dm:conv-2'), 'read elsewhere: and what is new is shown', tagsNow);
+// The page's closer, as a ConversationRead frame (or this page seeing the
+// conversation) runs it.
+const READ_CLOSE_BUNDLE = (await build({
+    stdin: {
+        contents: "import { closeWorkerNotificationsFor } from './api/webPushLocal';\n(window as unknown as Record<string, unknown>).__closeRead = closeWorkerNotificationsFor;\n",
+        resolveDir: join(here, '..', 'src'), loader: 'ts', sourcefile: 'close-read-rig.ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    logLevel: 'error',
+})).outputFiles[0].text;
+await page.evaluate(READ_CLOSE_BUNDLE);
+const none = await page.evaluate(() => window.__closeRead({ tag: 'dm:conv-9' }));
+const partial = await page.evaluate(() => window.__closeRead({ tag: 'chan:srv-3', channels: [8] }));
+ck(none === 0 && partial === 0 && (await shownFull()).length === 2, 'CONTROL read elsewhere, the page: a read of nothing shown, or of one channel of two, closes nothing', `${none}, ${partial}`);
+const both = await page.evaluate(() => window.__closeRead({ tag: 'chan:srv-3', channels: [7, 8] }));
+const dmClosed = await page.evaluate(() => window.__closeRead({ tag: 'dm:conv-2' }));
+ck(both === 1 && dmClosed === 1 && (await shownFull()).length === 0, 'read elsewhere, the page: closes by tag what was read, through the real getNotifications', `${both}, ${dmClosed}`);
+apiState.answer = null;
+await closeAll();
 
 // ---- 7. The page's half: the backgrounded phone (api/webPushAway.ts) -------
 

@@ -1,0 +1,16 @@
+{
+  "_": "May a read close a push worker notification? One table for public/sw.js (closableByRead) and api/webPushLocal.ts (workerNotificationClosable): webPushWorker.test.ts and readElsewhere.test.ts both run every row.",
+  "cases": [
+    { "why": "a DM's closes outright", "tag": "dm:c1", "data": { "nav": "dm:c1" }, "read": { "tag": "dm:c1" }, "closes": true },
+    { "why": "another DM's does not", "tag": "dm:c2", "data": { "nav": "dm:c2" }, "read": { "tag": "dm:c1" }, "closes": false },
+    { "why": "a server's that stands for the read channel alone", "tag": "chan:s1", "data": { "nav": "server:s1", "channels": [7] }, "read": { "tag": "chan:s1", "channels": [7] }, "closes": true },
+    { "why": "a server's that stands for two channels, one read", "tag": "chan:s1", "data": { "nav": "server:s1", "channels": [7, 8] }, "read": { "tag": "chan:s1", "channels": [7] }, "closes": false },
+    { "why": "a server's whose channels were all read", "tag": "chan:s1", "data": { "nav": "server:s1", "channels": [7, 8] }, "read": { "tag": "chan:s1", "channels": [8, 7, 9] }, "closes": true },
+    { "why": "a server's from a worker that never said which channels", "tag": "chan:s1", "data": { "nav": "server:s1" }, "read": { "tag": "chan:s1", "channels": [7] }, "closes": false },
+    { "why": "the same, for the whole server", "tag": "chan:s1", "data": { "nav": "server:s1" }, "read": { "tag": "chan:s1", "channels": [7], "all": true }, "closes": true },
+    { "why": "another server's, whatever was read", "tag": "chan:s2", "data": { "nav": "server:s2", "channels": [7] }, "read": { "tag": "chan:s1", "channels": [7], "all": true }, "closes": false },
+    { "why": "a clip prompt is never read", "tag": "clip:k1", "data": { "nav": "clip:k1" }, "read": { "tag": "clip:k1", "all": true }, "closes": false },
+    { "why": "the generic one is never read", "tag": "puca-activity", "data": { "nav": null }, "read": { "tag": "puca-activity", "all": true }, "closes": false },
+    { "why": "an empty channel list is no list", "tag": "chan:s1", "data": { "nav": "server:s1", "channels": [] }, "read": { "tag": "chan:s1", "channels": [7] }, "closes": false }
+  ]
+}

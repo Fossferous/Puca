@@ -746,6 +746,37 @@ sent only by a browser where the setting is on, and read by nothing but the deci
 push. A hidden tab of a desktop browser does not say so: that page keeps running and
 notifies by itself.
 
+### Read on another device
+
+Reading a conversation on one of your devices takes its notification off your others
+(`src/read_elsewhere.rs`, `frontend/src/api/readElsewhere.ts`). The device with the
+conversation on screen and its window in front tells your server which one it is
+(`ConversationSeen`: a channel id, or a DM's conversation id), and your server tells
+**your own other devices** (`ConversationRead`), over their own connections to it.
+
+- **Ids only.** The frame names a server, its channels, or a DM conversation: no
+  content, no sender, no count. It goes only to your account's connections, never to
+  anybody else's, never to the device that read it, and never through a third party:
+  the Android app's Google doorbell and the web app's push service carry nothing new
+  (every push is still the constant). A browser whose page is closed hears of it from
+  your server when its worker is next woken by a push, in the answer it already asks
+  for (`/push/web/pending`), and closes those notifications then; a read is never
+  pushed on its own, because a push must show something.
+- **What your server learns** is when one of your devices had a channel or a DM in
+  front of you. For a channel it largely knew already (the read marker moves with it);
+  for a DM it saw the conversation's history being fetched when you opened it, and now
+  also hears each later time it is on screen with something new in it. Nothing of this
+  is stored: it is held in memory, and for an account with notifications while Púca is
+  closed, kept for an hour beside the notifications its browsers' workers will ask about.
+- **It is checked.** A device can only report a channel it may see or a DM it is in; any
+  other report tells nobody anything. Taking a whole server's notifications away (**Mark
+  as Read**) tells your other devices which of its channels it marked.
+- **Where it cannot reach.** The Android app while it is in the background: its own
+  socket reads no such frame (that needs a new APK), so its notifications stay until you
+  open the app, which clears them as it always has. Android keeps one notification per
+  server, so even with the app running a channel read elsewhere takes it away only when
+  the whole server was marked read; a DM's goes on its own.
+
 ## 4. Is voice (and screen share) encrypted?
 
 Yes — and this is the one place where **you should change a setting**.
