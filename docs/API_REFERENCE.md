@@ -681,11 +681,13 @@ announces it is never told (an older client is pushed, as before, once its
 socket is gone). Shape pinned by `frontend/src/tests/fixtures/pushAway.json`.
 
 **Read on another device.** A client that puts `read_elsewhere` in its `caps`
-list, and whose socket's `ServerFeatures` confirms it, says when a
-conversation is in front of its person (on screen, its window in front: the
-moment it takes that conversation's own notification away; for a message
-arriving in the one on screen, or a new socket, only with input on the device
-in the last minute), a channel by id or a DM by conversation id:
+list, and whose socket's `ServerFeatures` confirms it, says when it has READ a
+conversation: when it marks it read for itself, by the rule its own unread
+marks follow (`frontend/src/api/conversationReads.ts`; docs/USER_GUIDE.md,
+*When a read counts*: shown and in front of its person, not locked, the
+messages on screen with nothing over them and at their newest, the window used
+in the last minute), once until something new arrives in it, and again over a
+new socket within 15 s; a channel by id or a DM by conversation id:
 
 ```json
 {"type":"ConversationSeen","payload":{"channel_id":42}}

@@ -752,10 +752,13 @@ notifies by itself.
 ### Read on another device
 
 Reading a conversation on one of your devices takes its notification off your others
-(`src/read_elsewhere.rs`, `frontend/src/api/readElsewhere.ts`). The device with the
-conversation on screen and its window in front tells your server which one it is
-(`ConversationSeen`: a channel id, or a DM's conversation id), and your server tells
-**your own other devices** (`ConversationRead`), over their own connections to it.
+(`src/read_elsewhere.rs`, `frontend/src/api/readElsewhere.ts`). The device that marked a
+conversation read tells your server which one it is (`ConversationSeen`: a channel id,
+or a DM's conversation id), and your server tells **your own other devices**
+(`ConversationRead`), over their own connections to it. When a device has read a
+conversation is one rule (`frontend/src/api/conversationReads.ts`, docs/USER_GUIDE.md
+*When a read counts*), the same one its own unread marks follow, so it never tells your
+other devices about a read it would not count itself.
 
 - **Ids only.** The frame names a server, its channels, or a DM conversation: no
   content, no sender, no count. It goes only to your account's connections, never to
@@ -768,25 +771,28 @@ conversation on screen and its window in front tells your server which one it is
   stands for several channels and closes once all of them were read, one at a time if
   need be: the channels of it read so far are kept in that browser's IndexedDB, ids
   only, until it closes or is replaced, and at sign-out.
-- **In front of you means in front of you.** The page's own focus is not trusted where
-  the app runs inside another program that hides it (Púca for Steam Deck keeps it in a
-  hidden Steam browser view, which reports focus all the time): there the host's answer
-  to "is Púca on screen?" decides (docs/EMBEDDING.md, `isForeground`), so a game in
-  front of you takes nothing off your phone. And a window in front of an empty room is
-  not you: what nobody asked for (a message arriving in the conversation on screen, a
-  connection coming back) is reported only if the device was used in the last minute,
-  by the desktop app's system-wide idle time (the one number idle presence reads,
-  nothing of what was typed), an embedding host's `idleSeconds`, or, with neither,
-  input in the page. Held back for that, it is reported once the device is used again
-  with the conversation still in front of you (the desktop app and an embedding host
-  ask that same number again every few seconds while one waits). Switching to a
-  conversation or coming back to the window is reported at once.
-- **What your server learns** is when one of your devices had a channel or a DM in
-  front of you. For a channel it largely knew already (the read marker moves with it);
-  for a DM it saw the conversation's history being fetched when you opened it, and now
-  also hears each later time it is on screen with something new in it. Nothing of this
-  is stored: it is held in memory, and for an account with notifications while Púca is
-  closed, kept for an hour beside the notifications its browsers' workers will ask about.
+- **Read means read.** A conversation counts as read on a device only with the page
+  shown and in front of you, the PC not locked (the desktop app's own lock event), its
+  messages what Púca shows with nothing over them (no dialog such as Settings, no other
+  view or phone panel in their place), the list at its newest messages, and the window
+  used in the last minute: a click, a key, the wheel or a touch in it, brought to the
+  front, a message sent, the app opened. Nothing outside the page is asked: not the
+  system's idle time, not input on another monitor, not a cursor crossing the window,
+  and no focus kept from before you left. It is decided when the conversation opens,
+  the window comes back, you send, or a message arrives, and a refused one at your next
+  click, key, scroll or touch in Púca. The page's own focus is not trusted where the app
+  runs inside another program that hides it (Púca for Steam Deck keeps it in a hidden
+  Steam browser view, which reports focus all the time): there the host's answer to "is
+  Púca on screen?" decides (docs/EMBEDDING.md, `isForeground`), so a game in front of you
+  takes nothing off your phone. A read made while the device's connection was coming back
+  is told over the new one if it is under 15 seconds old and nothing new has arrived in
+  that conversation since.
+- **What your server learns** is when one of your devices read a channel or a DM. For a
+  channel it knew already (the read marker moves with it, by the same rule); for a DM it
+  saw the conversation's history being fetched when you opened it, and now also hears
+  each later time it is read with something new in it. Nothing of this is stored: it is
+  held in memory, and for an account with notifications while Púca is closed, kept for
+  an hour beside the notifications its browsers' workers will ask about.
 - **It is checked.** A device can only report a channel it may see or a DM it is in; any
   other report tells nobody anything. Taking a whole server's notifications away (**Mark
   as Read**) tells your other devices which of its channels it marked.

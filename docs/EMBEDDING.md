@@ -141,20 +141,20 @@ host.
 This answers "is the app on screen?" when deciding whether a notification is
 due. A hidden Steam browser view reports `document.hasFocus()` as true all
 the time, which alone would hold every notification back. It also decides
-whether the conversation on screen counts as seen: while the host answers
-false, nothing is reported to the account's other devices as read there
-(docs/SECURITY_MODEL.md, *Read on another device*), so a game in front of the
-person takes nothing off their phone. A host that cannot answer (missing, or
-throwing) falls back to the page's own focus.
+whether the open conversation can count as read: while the host answers
+false, nothing is marked read there and nothing is reported to the account's
+other devices as read (docs/SECURITY_MODEL.md, *Read on another device*), so a
+game in front of the person takes nothing off their phone. A host that cannot
+answer (missing, or throwing) falls back to the page's own focus.
 
 ### `idleSeconds() → number | null` (may return a Promise)
 
 This answers "how many seconds since the person last used the device?" for
-input the page itself never receives. Three things use it where the desktop app
-uses the system's idle time: the move to the AFK channel, the person's idle
-and away status (the presence others see), and whether a message arriving in
-the conversation on screen counts as read there (docs/SECURITY_MODEL.md, *Read
-on another device*: only with input in the last minute). Rules:
+input the page itself never receives. Two things use it where the desktop app
+uses the system's idle time: the move to the AFK channel, and the person's
+idle and away status (the presence others see). Whether a conversation counts
+as read does not ask it: that needs input inside the page itself
+(docs/SECURITY_MODEL.md, *Read on another device*). Rules:
 
 - **Who is idle.** By Discord's rules: someone who has neither spoken nor
   touched anything for the server's AFK time is moved. Someone playing a game
@@ -171,12 +171,7 @@ on another device*: only with input in the last minute). Rules:
   a call, so outside one it answers `null`.
 - **Errors.** A function that throws, or answers anything but a finite
   number ≥ 0, is treated like a failed desktop probe. The app waits a whole
-  window again rather than move someone who may be there, and counts nothing
-  as read rather than take a notification off another device for nobody.
-- **How often.** While the conversation on screen waits for somebody to come
-  back before it counts as read, it is asked every few seconds (never while
-  the app is not on screen) until somebody is, or the conversation leaves
-  the screen.
+  window again rather than move someone who may be there.
 - **Fractions are fine.** The app reports whole seconds to the server, so a
   host need not round.
 - **Desktop.** The desktop app's own probe is used instead whenever it has

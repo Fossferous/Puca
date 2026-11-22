@@ -2,20 +2,23 @@
 //!
 //! THE GAP IT CLOSES. Reading a channel or a DM on the desktop left its
 //! notification on the phone, and the other way round, until it was opened
-//! there too: each device took away only its own. Now a device that has a
-//! conversation in front of its person says so (`ClientMessage::
-//! ConversationSeen`), the server checks the account may read it, and the
-//! account's OTHER connections are told (`ServerMessage::ConversationRead`)
-//! so each takes that conversation's notification away. A whole server marked
-//! read (`POST /servers/:id/read`) tells them too.
+//! there too: each device took away only its own. Now a device that has read
+//! a conversation says so (`ClientMessage::ConversationSeen`), the server
+//! checks the account may read it, and the account's OTHER connections are
+//! told (`ServerMessage::ConversationRead`) so each takes that conversation's
+//! notification away. A whole server marked read (`POST /servers/:id/read`)
+//! tells them too.
 //!
-//! WHY "SEEN" AND NOT THE READ CURSOR. `POST /channels/:id/read` also moves
-//! when nobody is looking: the history of the channel a desktop app opens on
-//! is loaded, and marked read, while the app starts in the tray. Taking a
-//! notification off the phone for that would clear one nobody saw. DMs have
-//! no read state on the server at all. So the signal is the moment the client
-//! itself takes the conversation's own notification away: on screen, with the
-//! window in front of the person.
+//! WHY A FRAME OF ITS OWN AND NOT THE READ CURSOR. A client that sends this
+//! frame sends it when it marks the conversation read for itself, by the one
+//! rule its own unread marks follow (frontend/src/api/conversationReads.ts:
+//! shown and in front of its person, not locked, the messages on screen with
+//! nothing over them and at their newest, the window used in the last
+//! minute). But `POST /channels/:id/read` also comes from clients older than
+//! it, which post it with nobody looking (the channel a desktop app opens on,
+//! loaded while the app starts in the tray), and taking a notification off
+//! the phone for that would clear one nobody saw. DMs have no read state on
+//! the server at all.
 //!
 //! WHO HEARS IT. Only the reader's own account, only connections that
 //! announced `read_elsewhere` (`/ws?caps=`; an older client is never handed a

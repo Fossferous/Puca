@@ -347,16 +347,18 @@ pub enum ClientMessage {
     },
 
     /// Read elsewhere (capability `read_elsewhere`, see
-    /// `crate::presence::ClientCaps`): the conversation is on THIS device's
-    /// screen with its window in front of the person, the moment the client
-    /// takes that conversation's own notification away
-    /// (frontend/src/api/desktopNotify.ts, `seeConversation`). Exactly one of
-    /// the two: a channel by id, or a DM by conversation id. The server checks
-    /// that the account may read it (VIEW on the channel; a participant of
-    /// the DM) and tells the account's OTHER connections
-    /// (`ServerMessage::ConversationRead`), so their notification for it goes
-    /// too. It moves no read cursor (`POST /channels/:id/read` does that, and
-    /// it also runs with nobody looking: a desktop app starting in the tray).
+    /// `crate::presence::ClientCaps`): THIS device has read the conversation,
+    /// sent when the client marks it read for itself, by the one rule its own
+    /// unread marks follow (frontend/src/api/conversationReads.ts: shown and
+    /// in front of its person, not locked, the messages on screen with
+    /// nothing over them and at their newest, the window used in the last
+    /// minute). Exactly one of the two: a channel by id, or a DM by
+    /// conversation id. The server checks that the account may read it (VIEW
+    /// on the channel; a participant of the DM) and tells the account's OTHER
+    /// connections (`ServerMessage::ConversationRead`), so their notification
+    /// for it goes too. It moves no read cursor (`POST /channels/:id/read`
+    /// does that; a client older than this frame also posts it with nobody
+    /// looking, from a desktop app starting in the tray, and DMs have none).
     /// Sent only on a socket whose server confirmed `read_elsewhere` in
     /// `ServerFeatures`; never answered, never an Error (a refusal is
     /// silence). Shapes pinned by

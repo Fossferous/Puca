@@ -67,8 +67,8 @@ pub const CAP_PUSH_AWAY: &str = "push_away";
 
 /// The read-elsewhere capability (docs/SECURITY_MODEL.md, *Read on another
 /// device*): the client reads `ServerMessage::ConversationRead` (so it may be
-/// sent one when another device of its account has a conversation in front of
-/// its person) and will send `ClientMessage::ConversationSeen` once the server
+/// sent one when another device of its account has read a conversation) and
+/// will send `ClientMessage::ConversationSeen` once the server
 /// confirms it in `ServerFeatures`. Read by the same tokeniser.
 pub const CAP_READ_ELSEWHERE: &str = "read_elsewhere";
 
