@@ -376,7 +376,7 @@ Bundled into the zip that `integrations/decky` builds, which carries their licen
 | foreign-types-shared@0.3.1 | MIT/Apache-2.0 | desktop | https://github.com/sfackler/foreign-types |
 | foreign-types@0.3.2 | MIT/Apache-2.0 | backend, desktop, puca-service, puca-waker | https://github.com/sfackler/foreign-types |
 | foreign-types@0.5.0 | MIT/Apache-2.0 | desktop | https://github.com/sfackler/foreign-types |
-| form_urlencoded@1.2.2 | MIT OR Apache-2.0 | backend, desktop, puca-service, puca-waker | https://github.com/servo/rust-url |
+| form_urlencoded@1.2.3 | MIT OR Apache-2.0 | backend, desktop, puca-service, puca-waker | https://github.com/servo/rust-url |
 | forwarded-header-value@0.1.1 | ISC | backend | https://github.com/EasyPost/rust-forwarded-header-value |
 | fs_extra@1.3.0 | MIT | puca-agent, puca-rtc, puca-spike-fswap | https://github.com/webdesus/fs_extra |
 | futures-channel@0.3.34 | MIT OR Apache-2.0 | backend, desktop, puca-service, puca-waker | https://github.com/rust-lang/futures-rs |
@@ -869,7 +869,7 @@ Bundled into the zip that `integrations/decky` builds, which carries their licen
 | universal-hash@0.5.1 | MIT OR Apache-2.0 | backend, puca-agent | https://github.com/RustCrypto/traits |
 | untrusted@0.7.1 | ISC | puca-agent, puca-rtc, puca-spike-fswap | https://github.com/briansmith/untrusted |
 | untrusted@0.9.0 | ISC | desktop | https://github.com/briansmith/untrusted |
-| url@2.5.8 | MIT OR Apache-2.0 | backend, desktop, puca-service, puca-waker | https://github.com/servo/rust-url |
+| url@2.5.9 | MIT OR Apache-2.0 | backend, desktop, puca-service, puca-waker | https://github.com/servo/rust-url |
 | urlpattern@0.3.0 | MIT | desktop | https://github.com/denoland/rust-urlpattern |
 | utf-8@0.7.6 | MIT OR Apache-2.0 | backend, desktop, puca-service, puca-waker | https://github.com/SimonSapin/rust-utf8 |
 | utf8_iter@1.0.4 | Apache-2.0 OR MIT | backend, desktop, puca-service, puca-waker | https://github.com/hsivonen/utf8_iter |
