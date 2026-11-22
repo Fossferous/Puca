@@ -110,8 +110,10 @@ function loadWorker(opts: {
     return { self, listeners, shown, live, before, fetchFn, unsubscribe, idb, push, click, payloadRead: () => payloadRead };
 }
 
-/** Write the config the page would write (api/webPush.ts). */
-async function seed(idb: FakeIndexedDb, cfg: Record<string, unknown>) {
+/** Write the config the page would write (api/webPush.ts), or (`key`
+ *  'reads') the record of channels read since a server's notification was
+ *  shown (api/webPushLocal.ts, WORKER_READS_KEY). */
+async function seed(idb: FakeIndexedDb, cfg: Record<string, unknown>, key = 'subscription') {
     await new Promise<void>((resolve) => {
         const req = idb.open('puca-push', 1) as {
             result: { createObjectStore(s: string): void; transaction(s: string): { objectStore(): { put(v: unknown, k: string): void }; oncomplete?: () => void } };
@@ -121,16 +123,27 @@ async function seed(idb: FakeIndexedDb, cfg: Record<string, unknown>) {
         req.onupgradeneeded = () => req.result.createObjectStore('cfg');
         req.onsuccess = () => {
             const tx = req.result.transaction('cfg');
-            tx.objectStore().put(cfg, 'subscription');
+            tx.objectStore().put(cfg, key);
             tx.oncomplete = () => resolve();
         };
     });
+}
+
+/** What the fake IndexedDB holds under `key` in the worker's store. */
+function stored(idb: FakeIndexedDb, key: string): unknown {
+    return idb.data.get('puca-push')?.get('cfg')?.get(key);
 }
 
 const CFG = { api: 'https://chat.example.com/', id: 42, secret: 'sek-ret', endpoint: 'https://fcm.googleapis.com/x', key: 'K' };
 
 function answering(status: number, body: unknown) {
     return async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+/** The server's answers to one wake after another. */
+function answeringInTurn(...bodies: unknown[]) {
+    let i = 0;
+    return async () => new Response(JSON.stringify(bodies[Math.min(i++, bodies.length - 1)]), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }
 
 describe('public/sw.js — the push worker', () => {
@@ -324,10 +337,124 @@ describe('public/sw.js — the push worker', () => {
         expect(w.before[0].closeCalled).toBe(false);
     });
 
+    it("a server's notification read one channel at a time, at one wake and the next, closes once every one is read", async () => {
+        const idb = makeFakeIndexedDb();
+        await seed(idb, CFG);
+        const w = loadWorker({
+            idb,
+            up: [['chan:s1', { nav: 'server:s1', channels: [7, 8] }], ['chan:s2', { nav: 'server:s2', channels: [7, 8] }]],
+            fetch: answeringInTurn(
+                { items: [{ tag: 'dm:c9', title: 'a', body: 'New message', nav: 'dm:c9' }], read: [{ tag: 'chan:s1', channels: [7] }, { tag: 'chan:s2', channels: [7] }] },
+                { items: [{ tag: 'dm:c10', title: 'a', body: 'New message', nav: 'dm:c10' }], read: [{ tag: 'chan:s1', channels: [8] }] },
+            ),
+        });
+        await w.push();
+        expect(w.before.map(b => b.closeCalled)).toEqual([false, false]);
+        expect(stored(idb, 'reads')).toEqual({ 'chan:s1': [7], 'chan:s2': [7] });
+        await w.push();
+        // CONTROL: s2's channel 8 was never read.
+        expect(w.before.map(b => b.closeCalled)).toEqual([true, false]);
+        expect(stored(idb, 'reads')).toEqual({ 'chan:s2': [7] });
+    });
+
+    it("what was read of a server's notification goes with it when a new one replaces it", async () => {
+        const idb = makeFakeIndexedDb();
+        await seed(idb, CFG);
+        await seed(idb, { 'chan:s1': [7] }, 'reads');
+        const w = loadWorker({
+            idb,
+            up: [['chan:s1', { nav: 'server:s1', channels: [7, 8] }]],
+            fetch: answeringInTurn(
+                // A new message in channel 7, which was read before it came.
+                { items: [{ tag: 'chan:s1', title: 'b', body: 'New message', nav: 'server:s1', channels: [7] }] },
+                { items: [{ tag: 'dm:c10', title: 'a', body: 'New message', nav: 'dm:c10' }], read: [{ tag: 'chan:s1', channels: [8] }] },
+            ),
+        });
+        await w.push();
+        // Channel 8 of the one it replaces was not read: it stands for it too.
+        expect(w.shown[0].options.data).toEqual({ nav: 'server:s1', channels: [7, 8] });
+        expect(stored(idb, 'reads')).toBeUndefined();
+        await w.push();
+        // Channel 7's NEW message was never read: 8 alone closes nothing.
+        expect(w.live.filter(l => !l.closed).map(l => l.tag).sort()).toEqual(['chan:s1', 'dm:c10']);
+        expect(stored(idb, 'reads')).toEqual({ 'chan:s1': [8] });
+    });
+
+    it('one shown only because the push promised one (all of it read elsewhere already) goes at the next wake', async () => {
+        const idb = makeFakeIndexedDb();
+        await seed(idb, CFG);
+        const w = loadWorker({
+            idb,
+            fetch: answeringInTurn(
+                {
+                    items: [
+                        { tag: 'dm:c1', title: 'alice sent you a message', body: 'New message', nav: 'dm:c1', already_read: true },
+                        { tag: 'chan:s1', title: 'bob sent a message', body: 'New message', nav: 'server:s1', channels: [5], already_read: true },
+                    ],
+                    read: [{ tag: 'dm:c1' }, { tag: 'chan:s1', channels: [5] }],
+                },
+                { items: [{ tag: 'dm:c2', title: 'dave sent you a message', body: 'New message', nav: 'dm:c2' }] },
+            ),
+        });
+        await w.push();
+        expect(w.shown.map(s => [s.options.tag, s.options.data])).toEqual([
+            ['dm:c1', { nav: 'dm:c1', seen: true }],
+            ['chan:s1', { nav: 'server:s1', channels: [5], seen: true }],
+        ]);
+        await w.push();
+        // Nothing new read meanwhile, and they still go: what they named was
+        // read before they were shown.
+        expect(w.live.filter(l => !l.closed).map(l => l.tag)).toEqual(['dm:c2']);
+    });
+
+    it('CONTROL: one that stands for anything unread is not marked, and a new one of the same conversation is not closed', async () => {
+        const idb = makeFakeIndexedDb();
+        await seed(idb, CFG);
+        const w = loadWorker({
+            idb,
+            // From an earlier wake: channel 8 of s1 is unread.
+            up: [['chan:s1', { nav: 'server:s1', channels: [8] }]],
+            fetch: answeringInTurn(
+                {
+                    items: [
+                        { tag: 'chan:s1', title: 'bob sent a message', body: 'New message', nav: 'server:s1', channels: [5], already_read: true },
+                        { tag: 'dm:c3', title: 'erin sent you a message', body: 'New message', nav: 'dm:c3' },
+                    ],
+                    read: [{ tag: 'chan:s1', channels: [5] }],
+                },
+                { items: [{ tag: 'dm:c2', title: 'dave sent you a message', body: 'New message', nav: 'dm:c2', already_read: true }], read: [{ tag: 'dm:c2' }] },
+                { items: [{ tag: 'dm:c2', title: 'dave sent you a message', body: 'New message', nav: 'dm:c2' }], read: [{ tag: 'dm:c2' }] },
+            ),
+        });
+        await w.push();
+        expect(w.shown[0].options.data).toEqual({ nav: 'server:s1', channels: [5, 8] });
+        expect(w.shown[1].options.data).toEqual({ nav: 'dm:c3' });
+        await w.push();
+        // Neither was shown because a push had to show something.
+        expect(w.live.filter(l => !l.closed).map(l => l.tag).sort()).toEqual(['chan:s1', 'dm:c2', 'dm:c3']);
+        await w.push();
+        // A new message of a conversation shown that way replaces it, and is
+        // not closed at the wake that shows it.
+        expect(w.live.filter(l => !l.closed).map(l => l.tag).sort()).toEqual(['chan:s1', 'dm:c2', 'dm:c3']);
+        expect(w.shown.at(-1)?.options.data).toEqual({ nav: 'dm:c2' });
+    });
+
+    it('forgets what was read with the subscription (410)', async () => {
+        const idb = makeFakeIndexedDb();
+        await seed(idb, CFG);
+        await seed(idb, { 'chan:s1': [7] }, 'reads');
+        const w = loadWorker({ idb, fetch: answering(410, {}) });
+        await w.push();
+        expect(stored(idb, 'subscription')).toBeUndefined();
+        expect(stored(idb, 'reads')).toBeUndefined();
+    });
+
     for (const c of workerCases.cases) {
         it("the page's rule, row by row: " + c.why, async () => {
             const idb = makeFakeIndexedDb();
             await seed(idb, CFG);
+            const earlier = (c as { earlier?: number[] }).earlier;
+            if (earlier) await seed(idb, { [c.tag]: earlier }, 'reads');
             const w = loadWorker({ idb, up: [[c.tag, c.data]], fetch: answering(200, { items: [], read: [c.read] }) });
             await w.push();
             expect(w.before[0].closeCalled).toBe(c.closes);

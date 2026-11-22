@@ -158,6 +158,14 @@ pub struct PendingItem {
     /// them does not (`PendingRead`). Ids only. Empty for anything else.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<i64>,
+    /// Everything this item names was read on another device before the
+    /// worker asked: it is shown only because the push that woke the worker
+    /// has promised a notification (`pending_answer`). The read that would
+    /// close it is answered once, at this wake, which shows this in its place,
+    /// so the worker marks it and closes it at its next wake (public/sw.js,
+    /// `seen`).
+    #[serde(skip_serializing_if = "crate::protocol::is_false")]
+    pub already_read: bool,
 }
 
 /// A conversation read on another device of the account since this browser's
@@ -288,6 +296,7 @@ pub fn pending_answer(frames: &[ServerMessage], me: UserId, gates: &WebGates) ->
                         body: GENERIC_BODY.into(),
                         nav: format!("server:{server_id}"),
                         channels: vec![*channel_id],
+                        already_read: false,
                     },
                 )
             }
@@ -305,6 +314,7 @@ pub fn pending_answer(frames: &[ServerMessage], me: UserId, gates: &WebGates) ->
                         body: GENERIC_BODY.into(),
                         nav: format!("dm:{conversation_id}"),
                         channels: Vec::new(),
+                        already_read: false,
                     },
                 )
             }
@@ -316,6 +326,7 @@ pub fn pending_answer(frames: &[ServerMessage], me: UserId, gates: &WebGates) ->
                     body: CONSENT_BODY.into(),
                     nav: format!("clip:{clip_id}"),
                     channels: Vec::new(),
+                    already_read: false,
                 },
             ),
             _ => continue,
@@ -331,8 +342,13 @@ pub fn pending_answer(frames: &[ServerMessage], me: UserId, gates: &WebGates) ->
         list.push(item);
     }
     // Everything here was read elsewhere: the push still shows something,
-    // and the worker does not close a tag it is showing again.
-    let items = if out.is_empty() { read_out } else { out };
+    // and the worker does not close a tag it is showing again. Said so, or
+    // it would stay up for good: its read is answered now, and only once.
+    let items = if out.is_empty() {
+        read_out.into_iter().map(|item| PendingItem { already_read: true, ..item }).collect()
+    } else {
+        out
+    };
     PendingAnswer { items, read }
 }
 
@@ -651,6 +667,7 @@ mod tests {
                     body: "New message".into(),
                     nav: "dm:conv-9".into(),
                     channels: vec![],
+                    already_read: false,
                 },
                 PendingItem {
                     tag: "chan:srv-1".into(),
@@ -658,6 +675,7 @@ mod tests {
                     body: "New message".into(),
                     nav: "server:srv-1".into(),
                     channels: vec![5],
+                    already_read: false,
                 },
             ],
             "newest first, Android's titles and keys"
@@ -699,6 +717,7 @@ mod tests {
                 body: "Open Púca to approve or decline".into(),
                 nav: "clip:clip-7".into(),
                 channels: vec![],
+                already_read: false,
             }]
         );
     }
@@ -799,22 +818,37 @@ mod tests {
     /// the worker asked: the push has promised a notification (iOS revokes a
     /// subscription whose pushes show none), so it is named rather than
     /// "New activity in Púca", and only when nothing unread is left to show.
+    /// Marked `already_read`: its read is answered at this wake only, which
+    /// shows it in place of what that read would close, so without the mark
+    /// the worker would never close it.
     #[test]
     fn when_everything_was_read_elsewhere_the_push_still_names_who() {
         let frames = vec![dm("c1", 2, "alice", "x"), read_dm("c1")];
         let a = pending_answer(&frames, 1, &WebGates::default());
         assert_eq!(tags(&a.items), vec!["dm:c1"], "named, not the generic text");
         assert_eq!(a.items[0].title, "alice sent you a message");
+        assert!(a.items[0].already_read, "and said to be read already");
         assert_eq!(a.read.len(), 1, "the read is still answered (the worker keeps a tag it shows again)");
+        let wire = serde_json::to_value(&a.items[0]).unwrap();
+        assert_eq!(wire["already_read"], serde_json::json!(true), "{wire}");
 
         let frames = vec![chan("s1", 5, 3, "bob"), chan("s1", 6, 3, "carol"), read_chan("s1", &[5, 6], true)];
         let a = pending_answer(&frames, 1, &WebGates::default());
         assert_eq!(tags(&a.items), vec!["chan:s1"]);
         assert_eq!(a.items[0].title, "carol sent a message");
+        assert!(a.items[0].already_read);
 
-        // CONTROL: with anything unread beside it, the read one is not shown.
+        // CONTROL: with anything unread beside it, the read one is not shown,
+        // and what is shown is not called read.
         let frames = vec![dm("c1", 2, "alice", "x"), read_dm("c1"), dm("c2", 4, "dave", "x")];
-        assert_eq!(tags(&pending_answer(&frames, 1, &WebGates::default()).items), vec!["dm:c2"]);
+        let a = pending_answer(&frames, 1, &WebGates::default());
+        assert_eq!(tags(&a.items), vec!["dm:c2"]);
+        assert!(!a.items[0].already_read);
+        let wire = serde_json::to_value(&a.items[0]).unwrap();
+        assert!(wire.get("already_read").is_none(), "an unread item carries no mark: {wire}");
+        // CONTROL: a message after its conversation was read is unread.
+        let a = pending_answer(&[read_dm("c1"), dm("c1", 2, "alice", "x")], 1, &WebGates::default());
+        assert!(!a.items[0].already_read);
         // And gates still apply to what is taken back: a muted or blocked
         // read message is not shown either.
         let gates = WebGates { muted_servers: vec!["s1".into()], muted_channels: vec![], blocked_ids: vec![2] };

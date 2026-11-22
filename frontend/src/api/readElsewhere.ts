@@ -22,16 +22,26 @@
  *    (`takeAwayReadElsewhere`): the desktop toast by its key, the web page's
  *    notification and the push worker's by their tag, Android's by its key.
  *
+ * IN FRONT OF THE PERSON is the page's own answer (appIsForeground) unless an
+ * embedding host gives one (docs/EMBEDDING.md, isForeground): a hidden Steam
+ * browser view reports document.hasFocus() true all the time, and saying
+ * "seen" from it would take the account's other notifications away for
+ * messages nobody saw (`personIsLooking`).
+ *
  * Never sent unless THIS socket's server confirmed `read_elsewhere` in
  * ServerFeatures (an older server answers an unknown frame with an Error,
  * which the chat view shows as a notice), and the server sends the frame only
- * to a socket that announced it in `caps=`. Ids only: no content, no sender.
+ * to a socket that announced it in `caps=`. A sighting made while no socket
+ * was confirmed, or over one that died with the frame, is not lost: when the
+ * next socket's server confirms it, what is on screen in front of the person
+ * then is told over it. Ids only: no content, no sender.
  *
  * The socket is HANDED IN (`startReadElsewhere`), never imported: Púca Notes
  * reaches desktopNotify, which reaches this module, and Notes must never
  * touch the socket (notesNoSocket.test.ts). Until Chat starts it, saying so
  * is a no-op.
  */
+import { hostSaysForeground } from './embedHost';
 import { appIsForeground } from './platform';
 
 /** What this module needs of the socket client (api/websocket.ts wsClient). */
@@ -106,6 +116,16 @@ export function seenTarget(key: string): { channel_id: number } | { conversation
 
 // ---- saying so -----------------------------------------------------------
 
+/**
+ * Is this device's window in front of its person? An embedding host's answer
+ * where it gives one (embedHost.ts hostSaysForeground: a hidden Steam browser
+ * view keeps document.hasFocus() true), else the page's own
+ * (platform.ts appIsForeground), as desktopNotify decides a notification.
+ */
+export function personIsLooking(): boolean {
+    return hostSaysForeground() ?? appIsForeground();
+}
+
 /** Conversations told on the CURRENT socket with nothing new in them since. */
 const told = new Set<string>();
 /** The conversations on screen right now, as Chat sees them. */
@@ -116,10 +136,13 @@ const liveKeys = new Set<string>();
 /**
  * Conversation `key` is in front of the person on this device: tell the
  * account's other devices, unless this socket has told them already and
- * nothing has arrived in it since. Says whether it sent.
+ * nothing has arrived in it since. Never while an embedding host says the app
+ * is not on screen: the callers ask the page's own focus, which such a host
+ * keeps true while it is hidden. Says whether it sent.
  */
 export function reportConversationSeen(key: string): boolean {
     if (!socket || !socket.hasServerFeature(READ_ELSEWHERE_FEATURE)) return false;
+    if (hostSaysForeground() === false) return false;
     const target = seenTarget(key);
     if (!target || told.has(key)) return false;
     if (!socket.send({ type: 'ConversationSeen', payload: target })) return false;
@@ -140,7 +163,7 @@ export function reportConversationSeen(key: string): boolean {
  */
 export function noteConversationActivity(key: string): void {
     told.delete(key);
-    if (!onScreen.includes(key) || !appIsForeground()) return;
+    if (!onScreen.includes(key) || !personIsLooking()) return;
     liveKeys.add(key);
     if (liveTimer !== null) return;
     liveTimer = setTimeout(() => {
@@ -148,7 +171,7 @@ export function noteConversationActivity(key: string): void {
         const keys = [...liveKeys];
         liveKeys.clear();
         // Still in front of the person, still on screen: seen.
-        if (!appIsForeground()) return;
+        if (!personIsLooking()) return;
         for (const k of keys) if (onScreen.includes(k)) reportConversationSeen(k);
     }, LIVE_SEEN_DELAY_MS);
 }
@@ -176,7 +199,18 @@ export function resetReadElsewhere(): void {
  */
 export function startReadElsewhere(sock: ReadElsewhereSocket, onRead: (read: ConversationRead) => void): () => void {
     socket = sock;
-    const onFeatures = () => resetReadElsewhere();
+    const onFeatures = () => {
+        resetReadElsewhere();
+        // A new socket, its server just confirmed (wsClient latches the
+        // features before it hands the frame on). Nothing was told over it,
+        // and a sighting made while there was none (the app opened, or came
+        // back, onto the conversation that notified while it reconnected) or
+        // over a socket that died with the frame went nowhere: what is in
+        // front of the person now is told now. Chat says it again only on a
+        // switch, a focus or a return to the window.
+        if (!personIsLooking()) return;
+        for (const k of onScreen) reportConversationSeen(k);
+    };
     const onFrame = (msg: { payload?: unknown }) => {
         const read = parseConversationRead(msg.payload);
         if (read) onRead(read);

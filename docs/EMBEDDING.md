@@ -140,8 +140,12 @@ host.
 
 This answers "is the app on screen?" when deciding whether a notification is
 due. A hidden Steam browser view reports `document.hasFocus()` as true all
-the time, which alone would hold every notification back. A host that cannot
-answer (missing, or throwing) falls back to the page's own focus.
+the time, which alone would hold every notification back. It also decides
+whether the conversation on screen counts as seen: while the host answers
+false, nothing is reported to the account's other devices as read there
+(docs/SECURITY_MODEL.md, *Read on another device*), so a game in front of the
+person takes nothing off their phone. A host that cannot answer (missing, or
+throwing) falls back to the page's own focus.
 
 ### `idleSeconds() → number | null` (may return a Promise)
 

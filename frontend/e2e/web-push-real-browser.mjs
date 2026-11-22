@@ -442,9 +442,14 @@ for (const [who, p] of [['Púca’s page', page], ['Púca Notes’ page', notesP
 // stands for was read, which it now records in the notification's data. Then
 // the page's own closer (api/webPushLocal.ts closeWorkerNotificationsFor, what
 // a ConversationRead frame or a sighting runs when the page is up) closes the
-// rest by tag through Chromium's real getNotifications. CONTROLS: a server's
-// notification with an unread channel stays, and a read of a conversation
-// nothing showed closes nothing.
+// rest by tag through Chromium's real getNotifications. A server's read one
+// channel at a time adds up, at the worker's wake and on the page, in the
+// record both keep in the real IndexedDB (two reads at once included), and one
+// the server names only because the push had to show something
+// (`already_read`) goes at the next wake. CONTROLS: a server's notification
+// with an unread channel stays, a read of a conversation nothing showed, or
+// of a channel a server's does not stand for, closes nothing, and an unread
+// one stays at the next wake.
 const shownFull = () => page.evaluate(async () => {
     const r = await navigator.serviceWorker.getRegistration('/');
     return (await r.getNotifications()).map((n) => ({ tag: n.tag, data: n.data ?? null })).sort((a, b) => a.tag.localeCompare(b.tag));
@@ -495,12 +500,79 @@ const READ_CLOSE_BUNDLE = (await build({
     logLevel: 'error',
 })).outputFiles[0].text;
 await page.evaluate(READ_CLOSE_BUNDLE);
+// What the worker and the page keep of a server's notification read so far,
+// in the REAL IndexedDB they share (api/webPushLocal.ts WORKER_READS_KEY).
+const readRecord = () => page.evaluate(() => new Promise((resolve) => {
+    const req = indexedDB.open('puca-push', 1);
+    req.onsuccess = () => {
+        const db = req.result;
+        const get = db.transaction('cfg', 'readonly').objectStore('cfg').get('reads');
+        get.onsuccess = () => { db.close(); resolve(get.result ?? null); };
+        get.onerror = () => { db.close(); resolve('error'); };
+    };
+    req.onerror = () => resolve('error');
+}));
+ck(JSON.stringify(await readRecord()) === JSON.stringify({ 'chan:srv-3': [7] }),
+    'read elsewhere: the wake kept what it read of the server it left up (7 of 7 and 8)', JSON.stringify(await readRecord()));
 const none = await page.evaluate(() => window.__closeRead({ tag: 'dm:conv-9' }));
-const partial = await page.evaluate(() => window.__closeRead({ tag: 'chan:srv-3', channels: [8] }));
-ck(none === 0 && partial === 0 && (await shownFull()).length === 2, 'CONTROL read elsewhere, the page: a read of nothing shown, or of one channel of two, closes nothing', `${none}, ${partial}`);
-const both = await page.evaluate(() => window.__closeRead({ tag: 'chan:srv-3', channels: [7, 8] }));
+const other = await page.evaluate(() => window.__closeRead({ tag: 'chan:srv-3', channels: [9] }));
+ck(none === 0 && other === 0 && (await shownFull()).length === 2,
+    'CONTROL read elsewhere, the page: a read of nothing shown, or of a channel the server notification does not stand for, closes nothing', `${none}, ${other}`);
+// Its other channel read on this page: 7 at the wake and 8 here are all of it.
+const rest = await page.evaluate(() => window.__closeRead({ tag: 'chan:srv-3', channels: [8] }));
 const dmClosed = await page.evaluate(() => window.__closeRead({ tag: 'dm:conv-2' }));
-ck(both === 1 && dmClosed === 1 && (await shownFull()).length === 0, 'read elsewhere, the page: closes by tag what was read, through the real getNotifications', `${both}, ${dmClosed}`);
+ck(rest === 1 && dmClosed === 1 && (await shownFull()).length === 0,
+    "read elsewhere, the page: a server's read one channel at the worker's wake and the other on the page closes, and a DM by tag", `${rest}, ${dmClosed}`);
+ck((await readRecord()) === null, 'read elsewhere: and what was kept of it goes with it', JSON.stringify(await readRecord()));
+// Two of its channels read at the same moment on the page: the record is
+// changed in one transaction each, which the real IndexedDB runs one after
+// the other, so neither read is lost (CONTROL: two reads that leave one of
+// its channels unread close nothing).
+apiState.answer = {
+    items: [
+        { tag: 'chan:srv-4', title: 'bob sent a message', body: 'New message', nav: 'server:srv-4', channels: [7, 8] },
+        { tag: 'chan:srv-5', title: 'bob sent a message', body: 'New message', nav: 'server:srv-5', channels: [7, 8] },
+    ],
+};
+await wake();
+up = await waitShown(2);
+const together = await page.evaluate(() => Promise.all([
+    window.__closeRead({ tag: 'chan:srv-4', channels: [7] }),
+    window.__closeRead({ tag: 'chan:srv-4', channels: [8] }),
+    window.__closeRead({ tag: 'chan:srv-5', channels: [7] }),
+    window.__closeRead({ tag: 'chan:srv-5', channels: [9] }),
+]));
+full = await shownFull();
+ck(!full.some((n) => n.tag === 'chan:srv-4') && full.some((n) => n.tag === 'chan:srv-5'),
+    'read elsewhere, the page: two reads at the same moment add up (CONTROL: 7 and 9 of 7 and 8 leave it up)', `${JSON.stringify(together)} ${full.map((n) => n.tag).join(' ')}`);
+await closeAll();
+// One the server names only because the push has promised a notification
+// (all of it read on another device before the worker asked): the worker
+// marks it, and the next wake closes it (CONTROL: an unread one stays).
+apiState.answer = { items: [{ tag: 'dm:conv-5', title: 'alice sent you a message', body: 'New message', nav: 'dm:conv-5', already_read: true }], read: [{ tag: 'dm:conv-5' }] };
+await wake();
+up = await waitShown(1);
+full = await shownFull();
+ck(full.length === 1 && full[0].tag === 'dm:conv-5' && full[0].data?.seen === true,
+    'read elsewhere: one shown only because the push had to show something is marked so', JSON.stringify(full));
+apiState.answer = { items: [{ tag: 'dm:conv-6', title: 'dave sent you a message', body: 'New message', nav: 'dm:conv-6' }] };
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if (full.some((n) => n.tag === 'dm:conv-6') && !full.some((n) => n.tag === 'dm:conv-5')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+ck(full.map((n) => n.tag).join(' ') === 'dm:conv-6', 'read elsewhere: and the next wake closes it, with nothing new read', full.map((n) => n.tag).join(' '));
+apiState.answer = { items: [{ tag: 'dm:conv-7', title: 'erin sent you a message', body: 'New message', nav: 'dm:conv-7' }] };
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if (full.some((n) => n.tag === 'dm:conv-7')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+await new Promise((r) => setTimeout(r, 300));
+full = await shownFull();
+ck(full.map((n) => n.tag).join(' ') === 'dm:conv-6 dm:conv-7', 'CONTROL read elsewhere: an unread one stays at the next wake', full.map((n) => n.tag).join(' '));
 apiState.answer = null;
 await closeAll();
 

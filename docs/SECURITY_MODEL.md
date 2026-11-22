@@ -695,7 +695,10 @@ always shown.
 credential: a random secret made when you turned notifications on, kept in the
 browser's IndexedDB and stored on the server only as a SHA-256. It can read the titles
 of what is waiting for you and nothing else — it is not a session — and it dies with
-the subscription. Nothing else is written to disk for this: no message, no cache
+the subscription. Nothing else is written to disk for this but one list of ids beside
+it: for a server's notification still up, which of the channels it stands for you have
+read on another device since it was shown (*Read on another device*, below), dropped with
+that notification and at sign-out. No message, no cache
 (the worker has no fetch handler and caches nothing), and the notification text itself
 is held by the operating system like any notification's.
 
@@ -761,7 +764,15 @@ conversation on screen and its window in front tells your server which one it is
   (every push is still the constant). A browser whose page is closed hears of it from
   your server when its worker is next woken by a push, in the answer it already asks
   for (`/push/web/pending`), and closes those notifications then; a read is never
-  pushed on its own, because a push must show something.
+  pushed on its own, because a push must show something. A server's notification there
+  stands for several channels and closes once all of them were read, one at a time if
+  need be: the channels of it read so far are kept in that browser's IndexedDB, ids
+  only, until it closes or is replaced, and at sign-out.
+- **In front of you means in front of you.** The page's own focus is not trusted where
+  the app runs inside another program that hides it (Púca for Steam Deck keeps it in a
+  hidden Steam browser view, which reports focus all the time): there the host's answer
+  to "is Púca on screen?" decides (docs/EMBEDDING.md, `isForeground`), so a game in
+  front of you takes nothing off your phone.
 - **What your server learns** is when one of your devices had a channel or a DM in
   front of you. For a channel it largely knew already (the read marker moves with it);
   for a DM it saw the conversation's history being fetched when you opened it, and now

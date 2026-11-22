@@ -1674,8 +1674,11 @@ Púca is not open. Tap the switch and allow notifications when the browser asks.
   away the next time this device is notified of anything, or when you open
   that conversation in Púca here. (Nothing is sent to this device just to
   take one away: a notification has to show something.) A server's
-  notification (one per server here) goes only if everything it was about
-  was read.
+  notification (one per server here) goes once everything it was about has
+  been read, at once or one channel at a time, there or here. If you read a
+  message on another device in the moment before this one asked about it,
+  it may still be shown, and it is taken away the next time this device is
+  notified of anything.
 - Mutes and blocks on this device apply: a muted server (including one set to
   **Only @mentions**), a muted channel, or someone you blocked does not
   notify.

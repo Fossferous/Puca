@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import fixture from './fixtures/readElsewhere.json';
 import workerCases from './fixtures/workerReadCases.json';
+import { makeFakeIndexedDb, type FakeIndexedDb } from './fakeIndexedDb';
 
 /**
  * Read on another device (api/readElsewhere.ts; src/read_elsewhere.rs).
@@ -65,7 +68,18 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => { } }));
 const notify = await import('../api/desktopNotify');
 const re = await import('../api/readElsewhere');
 const local = await import('../api/webPushLocal');
+const embed = await import('../api/embedHost');
 await import('@tauri-apps/api/core');
+
+/** An embedding host (docs/EMBEDDING.md), declared as Púca for Steam Deck
+ *  declares one: its answer to "is the app on screen?". */
+const host = { foreground: false };
+function declareHost() {
+    (window as unknown as Record<string, unknown>).__PUCA_EMBED_HOST__ = {
+        apiVersion: embed.EMBED_API_VERSION, name: 'Test host', isForeground: () => host.foreground,
+    };
+    embed.resetEmbedHostForTest();
+}
 
 async function settle() {
     for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0));
@@ -106,9 +120,39 @@ function dmMessage(conv: string, id: string) {
 interface WorkerShown { tag: string; data: unknown; closed: boolean; close: () => void }
 let workerShown: WorkerShown[] = [];
 function workerNotification(tag: string, data: unknown) {
+    // The same tag replaces the one up, as every browser does.
+    for (const o of workerShown) if (o.tag === tag) o.closed = true;
     const n: WorkerShown = { tag, data, closed: false, close: () => { n.closed = true; } };
     workerShown.push(n);
     return n;
+}
+/** This browser's IndexedDB, which the page and its push worker share. */
+let idb: FakeIndexedDb = makeFakeIndexedDb();
+const storedReads = () => idb.data.get('puca-push')?.get('cfg')?.get('reads');
+
+/** The REAL public/sw.js on this browser, its notifications the ones the
+ *  page's registration hands out (workerShown) and its IndexedDB the page's:
+ *  wake it with what the server answers. */
+async function wakeWorker(answer: unknown) {
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'sw.js'), 'utf8');
+    const listeners = new Map<string, (e: unknown) => void>();
+    const self = {
+        addEventListener: (t: string, fn: (e: unknown) => void) => listeners.set(t, fn),
+        skipWaiting: () => undefined,
+        location: { origin: 'https://app.example.com' },
+        clients: { claim: async () => undefined },
+        registration: {
+            showNotification: async (_title: string, o: NotificationOptions) => { workerNotification(o.tag ?? '', (o as { data?: unknown }).data); },
+            getNotifications: async (o?: { tag?: string }) => workerShown.filter(n => !n.closed && (!o?.tag || n.tag === o.tag)),
+            pushManager: { getSubscription: async () => null },
+        },
+    };
+    const fetchFn = async () => new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    new Function('self', 'indexedDB', 'fetch', src)(self, idb, fetchFn);
+    await local.writeWorkerConfig({ api: 'https://chat.example.com', id: 1, secret: 's', endpoint: 'e', key: 'k' });
+    let waited: Promise<unknown> | undefined;
+    listeners.get('push')!({ data: null, waitUntil: (p: Promise<unknown>) => { waited = p; } });
+    await waited;
 }
 
 let stopListening: (() => void) | null = null;
@@ -126,6 +170,8 @@ beforeEach(async () => {
     env.sent = [];
     env.handlers = new Map();
     workerShown = [];
+    idb = makeFakeIndexedDb();
+    Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: idb });
     notify.resetConversationNotificationsForTests();
     re.resetReadElsewhere();
     re.setConversationsOnScreen([]);
@@ -145,8 +191,11 @@ afterEach(() => {
     stopListening?.();
     stopListening = null;
     vi.useRealTimers();
+    delete (window as unknown as Record<string, unknown>).__PUCA_EMBED_HOST__;
+    embed.resetEmbedHostForTest();
     delete (globalThis as { Notification?: unknown }).Notification;
     delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+    delete (globalThis as { indexedDB?: unknown }).indexedDB;
 });
 
 describe('the frames', () => {
@@ -243,6 +292,70 @@ describe('saying so: a conversation seen here', () => {
         vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
         expect(env.sent).toHaveLength(1);
     });
+
+    it('an embedding host that says the app is not on screen is believed over the page\'s own focus (Púca for Steam Deck)', () => {
+        vi.useFakeTimers();
+        // A hidden Steam browser view: document.hasFocus() is true all the
+        // time (docs/EMBEDDING.md, isForeground), and the host says hidden.
+        env.foreground = true;
+        host.foreground = false;
+        declareHost();
+        re.setConversationsOnScreen(['chan:srv-1:42', 'dm:conv-1', 'join:srv-1']);
+        channelMessage(42, 'm1', 'srv-1');
+        dmMessage('conv-1', 'd1');
+        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        // Chat's own sightings (a switch, a focus) and a new socket's.
+        notify.seeConversation('chan:srv-1:42');
+        notify.seeConversation('dm:conv-1');
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        expect(env.sent).toEqual([]);
+
+        // CONTROL: the host says it is on screen, and the same is said seen.
+        host.foreground = true;
+        channelMessage(42, 'm2', 'srv-1');
+        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        expect(env.sent).toEqual([fixture.seen_channel]);
+        notify.seeConversation('dm:conv-1');
+        expect(env.sent).toEqual([fixture.seen_channel, fixture.seen_dm]);
+        // CONTROL: a host that cannot answer leaves it to the page's focus.
+        delete (window as unknown as Record<string, unknown>).__PUCA_EMBED_HOST__;
+        embed.resetEmbedHostForTest();
+        channelMessage(42, 'm3', 'srv-1');
+        vi.advanceTimersByTime(re.LIVE_SEEN_DELAY_MS);
+        expect(env.sent).toHaveLength(3);
+    });
+
+    it('what is in front of the person when a new socket is confirmed is said seen over it: a sighting the old one lost is not lost', () => {
+        re.setConversationsOnScreen(['dm:conv-1', 'join:srv-1']);
+        env.foreground = true;
+        // Reconnecting (the phone app opened onto the DM that notified): this
+        // socket's server has confirmed nothing yet.
+        env.features = new Set();
+        notify.seeConversation('dm:conv-1');
+        expect(env.sent).toEqual([]);
+        env.features = new Set(['read_elsewhere']);
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        expect(env.sent).toEqual([fixture.seen_dm]);
+        // A socket that still read OPEN while it died took the frame with it:
+        // the next one is told again.
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
+
+        // CONTROLS: not in front of the person when it is confirmed, and a
+        // server that does not confirm it, say nothing.
+        env.foreground = false;
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        env.foreground = true;
+        env.features = new Set();
+        deliver('ServerFeatures', { features: [] });
+        expect(env.sent).toHaveLength(2);
+        // Nor once Chat has nothing on screen.
+        env.features = new Set(['read_elsewhere']);
+        re.setConversationsOnScreen([]);
+        deliver('ServerFeatures', { features: ['read_elsewhere'] });
+        expect(env.sent).toHaveLength(2);
+    });
 });
 
 describe('hearing it: another device saw a conversation', () => {
@@ -335,6 +448,63 @@ describe('hearing it: another device saw a conversation', () => {
         expect(twoChannels.closed).toBe(false);
     });
 
+    it("a server's notification read one channel at a time, elsewhere and here, closes once every one is read", async () => {
+        env.tauri = false;
+        const two = workerNotification('chan:s3', { nav: 'server:s3', channels: [7, 8] });
+        const control = workerNotification('chan:s5', { nav: 'server:s5', channels: [7, 8] });
+        deliver('ConversationRead', { server_id: 's3', channel_ids: [7] });
+        await settle();
+        expect(two.closed).toBe(false);
+        expect(storedReads()).toEqual({ 'chan:s3': [7] });
+        // The other channel, seen on this page.
+        notify.seeConversation('chan:s3:8');
+        await settle();
+        expect(two.closed).toBe(true);
+        expect(storedReads()).toBeUndefined();
+        // CONTROLS: a channel it does not stand for counts for nothing, and
+        // one of two closes nothing.
+        deliver('ConversationRead', { server_id: 's5', channel_ids: [9] });
+        notify.seeConversation('chan:s5:9');
+        await settle();
+        expect(storedReads()).toBeUndefined();
+        deliver('ConversationRead', { server_id: 's5', channel_ids: [7] });
+        await settle();
+        expect(control.closed).toBe(false);
+        deliver('ConversationRead', { server_id: 's5', channel_ids: [8] });
+        await settle();
+        expect(control.closed).toBe(true);
+    });
+
+    it('what the worker recorded at a wake and what this page reads add up, in the one record they share', async () => {
+        env.tauri = false;
+        workerNotification('chan:s1', { nav: 'server:s1', channels: [7, 8] });
+        await wakeWorker({ items: [{ tag: 'dm:c9', title: 'a', body: 'New message', nav: 'dm:c9' }], read: [{ tag: 'chan:s1', channels: [7] }] });
+        const server = () => workerShown.find(n => n.tag === 'chan:s1')!;
+        expect(server().closed).toBe(false);
+        expect(storedReads()).toEqual({ 'chan:s1': [7] });
+        notify.seeConversation('chan:s1:8');
+        await settle();
+        expect(server().closed).toBe(true);
+        // And the other way round: this page read 7, the next wake hears of 8.
+        workerNotification('chan:s2', { nav: 'server:s2', channels: [7, 8] });
+        deliver('ConversationRead', { server_id: 's2', channel_ids: [7] });
+        await settle();
+        await wakeWorker({ items: [{ tag: 'dm:c10', title: 'a', body: 'New message', nav: 'dm:c10' }], read: [{ tag: 'chan:s2', channels: [8] }] });
+        expect(workerShown.find(n => n.tag === 'chan:s2')!.closed).toBe(true);
+        expect(storedReads()).toBeUndefined();
+    });
+
+    it('signing out forgets what was read with the notifications', async () => {
+        env.tauri = false;
+        workerNotification('chan:s1', { nav: 'server:s1', channels: [7, 8] });
+        deliver('ConversationRead', { server_id: 's1', channel_ids: [7] });
+        await settle();
+        expect(storedReads()).toEqual({ 'chan:s1': [7] });
+        await notify.takeAwayAccountNotifications();
+        await settle();
+        expect(storedReads()).toBeUndefined();
+    });
+
     it('seeing a conversation here closes the push worker\'s notification of it on this browser too', async () => {
         env.tauri = false;
         const dm = workerNotification('dm:c1', { nav: 'dm:c1' });
@@ -380,7 +550,7 @@ describe('hearing it: another device saw a conversation', () => {
 describe('the push worker\'s rule, the same table as public/sw.js', () => {
     for (const c of workerCases.cases) {
         it(c.why, () => {
-            expect(local.workerNotificationClosable(c.tag, c.data, c.read)).toBe(c.closes);
+            expect(local.workerNotificationClosable(c.tag, c.data, c.read, (c as { earlier?: number[] }).earlier)).toBe(c.closes);
         });
     }
 });
