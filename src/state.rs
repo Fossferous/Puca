@@ -3477,8 +3477,18 @@ impl AppState {
     }
 
     /// What subscription `sub_id` (the browser holding session `sid`) has not
-    /// been told about yet, oldest first, and mark it told. Nothing while that
-    /// browser is present (`sid_is_present`): the app on screen has it already.
+    /// been told about yet, oldest first, and mark it told. No message while
+    /// that browser is present (`sid_is_present`), nor one from before it last
+    /// went away (`web_push_away_mark`): the app on screen had it already.
+    ///
+    /// A `ConversationRead` is answered against the cursor alone, present or
+    /// not (src/read_elsewhere.rs): it closes what this worker showed at an
+    /// EARLIER wake, and that stays up through a stretch on screen, whose page
+    /// hears only the reads made while it is open. Floored by the away mark,
+    /// a read made before the page was last opened was never answered, and
+    /// what it should have closed stayed up for good. Every read answered is
+    /// newer than any message the worker showed before (each of those is at
+    /// or under the cursor), so it can close nothing it should not.
     pub fn web_push_unseen(&self, user_id: UserId, sub_id: i64, sid: &str) -> Vec<ServerMessage> {
         let (newest, frames) = match self.web_push_log.get(&user_id) {
             Some(q) => (
@@ -3493,11 +3503,15 @@ impl AppState {
         let told = self.web_push_cursor.get(&sub_id).map(|c| c.0).unwrap_or(0);
         let away = self.web_push_away_mark(sid);
         let floor = told.max(away);
-        let out = if self.sid_is_present(user_id, sid) {
-            Vec::new()
-        } else {
-            frames.into_iter().filter(|(s, _)| *s > floor).map(|(_, m)| m).collect()
-        };
+        let present = self.sid_is_present(user_id, sid);
+        let out = frames
+            .into_iter()
+            .filter(|(s, m)| match m {
+                ServerMessage::ConversationRead { .. } => *s > told,
+                _ => !present && *s > floor,
+            })
+            .map(|(_, m)| m)
+            .collect();
         if self.web_push_cursor.len() > Self::WEB_PUSH_PRUNE_ABOVE {
             self.web_push_cursor.retain(|_, (_, at)| at.elapsed() < Self::UNDELIVERED_TTL);
         }
@@ -5991,5 +6005,62 @@ mod web_push_away_tests {
         assert!(!state.conn_ids_of(7).contains(&phone), "the cap evicted the oldest");
         state.unregister_session(7, phone);
         assert_eq!(convs(&state.web_push_unseen(7, 1, "phone")), vec!["missed"]);
+    }
+
+    fn read_dm(conv: &str) -> ServerMessage {
+        ServerMessage::ConversationRead { server_id: None, channel_ids: vec![], whole_server: false, conversation_id: Some(conv.into()) }
+    }
+
+    fn reads(frames: &[ServerMessage]) -> Vec<String> {
+        frames
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::ConversationRead { conversation_id: Some(c), .. } => Some(c.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A read closes what this browser's worker showed at an EARLIER wake
+    /// (src/read_elsewhere.rs), and that notification stays up through a
+    /// stretch with the page on screen: the page hears only the reads made
+    /// while it is open. So a read is answered against the worker's cursor
+    /// alone, never the away mark, which a stretch on screen moves past it;
+    /// and while the page is on screen too, or the cursor would move past it
+    /// unanswered. The bug: the worker showed dm:c1, it was read on the
+    /// desktop, the phone's page was opened and left, and the next wake was
+    /// answered `read: []`, so dm:c1 stayed up for good.
+    #[tokio::test]
+    async fn a_read_reaches_the_next_wake_however_long_the_page_was_on_screen_between() {
+        for how in ["closed", "backgrounded", "asked-while-on-screen"] {
+            let state = test_state();
+            state.web_push_record(7, dm("c1"));
+            assert_eq!(convs(&state.web_push_unseen(7, 1, "phone")), vec!["c1"], "{how}: wake 1 shows dm:c1");
+            assert!(state.web_push_record_read(7, read_dm("c1")).is_some(), "{how}: read on the desktop, logged");
+            // The phone's page opened (the read went nowhere: it was not running).
+            let (phone, _rx) = connect(&state, "phone", false);
+            state.web_push_record(7, dm("seen-on-screen"));
+            match how {
+                "closed" => {
+                    state.unregister_session(7, phone);
+                }
+                "backgrounded" => assert!(state.set_conn_push_away(7, phone, true)),
+                _ => {
+                    // A push already on its way when the page came up.
+                    let on_screen = state.web_push_unseen(7, 1, "phone");
+                    assert!(convs(&on_screen).is_empty(), "{how}: no message while the page is on screen");
+                    assert_eq!(reads(&on_screen), vec!["c1"], "{how}: but the read, which the page never heard");
+                    state.unregister_session(7, phone);
+                }
+            }
+            assert!(state.web_push_away_mark("phone") >= 3, "{how}: the away mark is past the read");
+            state.web_push_record(7, dm("c2"));
+            let next = state.web_push_unseen(7, 1, "phone");
+            assert_eq!(convs(&next), vec!["c2"], "{how}: what the page had on screen is not named");
+            let want: Vec<String> = if how == "asked-while-on-screen" { vec![] } else { vec!["c1".into()] };
+            assert_eq!(reads(&next), want, "{how}: the read reaches the next wake, once");
+            // CONTROL: told once; the wake after hears of it no more.
+            assert!(state.web_push_unseen(7, 1, "phone").is_empty(), "{how}");
+        }
     }
 }
