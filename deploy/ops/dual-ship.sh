@@ -1447,6 +1447,15 @@ cmd_backend() {
 		tar xzf /root/dual-src.tar.gz --no-same-owner --touch
 		find . -exec touch {} +
 		export PATH=/root/.cargo/bin:$PATH
+		# Never a nightly compiler: curve25519-dalek 4.x compiles its AVX-512
+		# backend only on nightly, and that backend can compute a scalar
+		# multiplication wrongly on an attacker-chosen point (RUSTSEC-2026-0620,
+		# accepted in .cargo/audit.toml on exactly this condition).
+		if rustc --version | grep -qi nightly; then
+			echo "REFUSING to build: $(rustc --version) is a nightly toolchain (see RUSTSEC-2026-0620 in .cargo/audit.toml)" >&2
+			exit 1
+		fi
+		rustc --version
 		time cargo build --release'
 
 	local built="/tmp/puca-dual-bin"
