@@ -95,7 +95,10 @@ export function notesClosure(): string[] {
  *  test's own reasons name `wsClient` on purpose). */
 export function socketOffences(text: string): string[] {
     return text
-        .split('\n')
+        // Either line ending: `.` stops at a \r, so a comment line of a CRLF file
+        // kept its words and named `wsClient` as code (a merge checked
+        // api/readElsewhere.ts out with CRLF, 2026-11-29).
+        .split(/\r?\n/)
         .filter(line => {
             const code = line.replace(/^\s*(\/\/|\*|\/\*).*$/, '');
             return /\bwsClient\b/.test(code) || /['"][^'"]*api\/websocket['"]/.test(code);
