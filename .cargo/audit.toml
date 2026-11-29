@@ -18,6 +18,19 @@ ignore = [
     # client-supplied input.
     "RUSTSEC-2023-0071",
 
+    # RUSTSEC-2026-0620 - curve25519-dalek: scalar multiplication on an
+    # attacker-chosen point can come out wrong on the AVX-512 backend; fixed in
+    # 5.1.0. We are on 4.1.3 (through ed25519-dalek 2 and x25519-dalek 2, in the
+    # server and the desktop shell), where that backend is compiled ONLY when
+    # rustc is a nightly (its build.rs sets cfg(nightly) from the channel, and
+    # every AVX-512 path is cfg(all(curve25519_dalek_backend = "simd", nightly))).
+    # Every build that ships uses stable: CI (dtolnay stable), the desktop and
+    # agent builds here (stable 1.91), and the server build, which dual-ship.sh
+    # now REFUSES to run on a nightly rustc. Re-evaluate when ed25519-dalek /
+    # x25519-dalek release on curve25519-dalek 5.1+, or if anything ever builds
+    # with nightly.
+    "RUSTSEC-2026-0620",
+
     # RUSTSEC-2026-0217 - integer overflow in tract-nnef's NNEF tensor parser,
     # out-of-bounds read on MODEL LOAD; tract-nnef 0.19.16, fixed in 0.21.16+.
     # Present ONLY in frontend/df-wasm/Cargo.lock (the noise-suppression wasm),

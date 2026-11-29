@@ -264,7 +264,7 @@ Bundled into the zip that `integrations/decky` builds, which carries their licen
 | const-oid@0.9.6 | Apache-2.0 OR MIT | backend, desktop, puca-agent, puca-rtc, puca-service, puca-spike-fswap, puca-ua, puca-waker | https://github.com/RustCrypto/formats/tree/master/const-oid |
 | const-random-macro@0.1.16 | MIT OR Apache-2.0 | wasm | https://github.com/tkaitchuck/constrandom |
 | const-random@0.1.18 | MIT OR Apache-2.0 | wasm | https://github.com/tkaitchuck/constrandom |
-| cookie@0.18.2 | MIT OR Apache-2.0 | backend, desktop | https://github.com/SergioBenitez/cookie-rs |
+| cookie@0.18.3 | MIT OR Apache-2.0 | backend, desktop | https://github.com/SergioBenitez/cookie-rs |
 | core-foundation-sys@0.8.7 | MIT OR Apache-2.0 | backend, desktop, puca-agent, puca-input, puca-service, puca-spike-s5, puca-waker | https://github.com/servo/core-foundation-rs |
 | core-foundation@0.10.1 | MIT OR Apache-2.0 | backend, desktop, puca-service, puca-waker | https://github.com/servo/core-foundation-rs |
 | core-foundation@0.9.4 | MIT OR Apache-2.0 | desktop | https://github.com/servo/core-foundation-rs |
