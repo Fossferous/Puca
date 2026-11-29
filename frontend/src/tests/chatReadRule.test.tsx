@@ -35,7 +35,9 @@
  * navigation from outside React, beside their controls (the conversation's
  * own notification, a plain return). Against b6403163's Chat.tsx,
  * conversationReads.ts, desktopNotify.ts, webPush.ts and mobileApp.ts seven
- * fail; the controls pass.
+ * fail; the controls pass. The review of 968f3914 found a message arriving
+ * in the one left open, while the clicked one's switch had not landed, still
+ * read it: that case fails against 968f3914's conversationReads.ts.
  *
  * The harness is chatNotesDesktop.test.tsx's: the real Chat under jsdom, the
  * socket client's frames delivered as the server sends them, a signed-in
@@ -607,6 +609,24 @@ describe('the window brought up by a notification for another conversation reads
         carolOpened();
         await pastReturn();
         expect(read()).toEqual(CAROL_TOLD);
+    }, LONG);
+
+    // The review of 968f3914: bob writing in #general after a toast for a
+    // conversation whose switch has not landed (here one that never does)
+    // found somebody there, fresh from the return, and read #general.
+    it("the desktop app's toast for a conversation still on its way, and bob writes in #general meanwhile: nothing; a key with #general on screen: read", async () => {
+        await awayWhileBobWrites();
+        h.focused = true;
+        await onWindow(new Event('focus'));
+        await act(async () => { toastActivated!({ payload: dmGroupKey('gone') }); await new Promise(r => setTimeout(r, 0)); });
+        await bobWrites();
+        await pastBurst();
+        await bobWrites();
+        await pastBurst();
+        expect(host!.querySelector('.chat-header')?.textContent).toContain('general'); // the premise: still on #general
+        expect(read()).toEqual(NOTHING);
+        await key();
+        expect(read()).toEqual(READ_GENERAL);
     }, LONG);
 
     it("CONTROL: the desktop app's toast for #general itself: #general is read and told", async () => {

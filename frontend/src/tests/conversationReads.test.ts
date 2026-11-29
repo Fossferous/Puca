@@ -475,6 +475,68 @@ describe('the window brought up by a notification for something else reads nothi
         expect(env.sent).toEqual([fixture.seen_channel, fixture.seen_channel, fixture.seen_channel]);
     });
 
+    // The review of 968f3914: only the return's own moment asked what brought
+    // the window up. A message arriving in the one left open (or the catch-up
+    // after waking) while the clicked one's switch still waited on the network
+    // found somebody there, fresh from the return, and read it.
+    it("a message arriving in the one left open while the clicked one's switch still waits: nothing, then or later; a key with it on screen: read", async () => {
+        await away();
+        reader!.returned();
+        notify.activateConversation('chan:srv-2:9'); // another server's channel, its list on its way
+        await settleReturn();
+        expect(outcome()).toEqual(nothing);
+        dmArrives('d2');
+        await settle();
+        expect(outcome()).toEqual(nothing);
+        vi.advanceTimersByTime(10_000);
+        dmArrives('d3');
+        await settle();
+        expect(outcome()).toEqual(nothing);
+        expect(reader!.caughtUp()).toBe(false);
+        key();
+        expect(outcome()).toEqual({ marks: ['dm:conv-1'], sent: [fixture.seen_dm] });
+    });
+
+    it('an arrival whose moment falls between the window coming up and the page told which notification: nothing', async () => {
+        chat.open = DM;
+        start();
+        vi.advanceTimersByTime(120_000);
+        env.foreground = false;
+        dmArrives('d1');
+        vi.advanceTimersByTime(reads.ARRIVAL_SETTLE_MS - 20);
+        env.foreground = true;
+        reader!.returned(); // toasts.rs: the raise ...
+        await vi.advanceTimersByTimeAsync(40); // ... the arrival's moment ...
+        notify.activateConversation('dm:conv-2'); // ... then toast-activated
+        await settleReturn();
+        expect(outcome()).toEqual(nothing);
+    });
+
+    it('CONTROL: back by itself, a message arriving at once, and one a little later, is read and told', async () => {
+        await away();
+        reader!.returned();
+        dmArrives('d2');
+        await settle();
+        expect(env.sent).toEqual([fixture.seen_dm]);
+        expect(chat.marks.length).toBeGreaterThan(0);
+        vi.advanceTimersByTime(5_000);
+        dmArrives('d3');
+        await settle();
+        expect(env.sent).toEqual([fixture.seen_dm, fixture.seen_dm]);
+    });
+
+    it('CONTROL: brought up for another, a message in the clicked conversation once it opened is read', async () => {
+        await away();
+        reader!.returned();
+        notify.activateConversation('dm:conv-2');
+        chat.open = OTHER_DM;
+        expect(reader!.read('opened')).toBe(true);
+        await settleReturn();
+        dmArrives('x1', 'conv-2');
+        await settle();
+        expect(chat.marks).toEqual(['dm:conv-2', 'dm:conv-2']);
+    });
+
     it('CONTROL: a click long before the return says nothing about it: read', async () => {
         await away();
         notify.activateConversation('dm:conv-2');

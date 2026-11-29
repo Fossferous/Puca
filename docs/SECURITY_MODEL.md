@@ -788,7 +788,9 @@ other devices about a read it would not count itself.
   its conversation, and the page may hear which one it was only after the window is in
   front (`frontend/src/api/notificationClicks.ts`), so the conversation left open would
   otherwise be read, and taken off your other devices, without ever being in front of
-  you. The clicked one is read when it opens. The page's own focus is not trusted where the app
+  you. Until you use the window, nothing but the clicked one is read: not a message
+  arriving meanwhile in the one left open, nor the catch-up after the PC wakes. The clicked
+  one is read when it opens. The page's own focus is not trusted where the app
   runs inside another program that hides it (Púca for Steam Deck keeps it in a hidden
   Steam browser view, which reports focus all the time): there the host's answer to "is
   Púca on screen?" decides (docs/EMBEDDING.md, `isForeground`), so a game in front of you

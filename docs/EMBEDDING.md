@@ -135,9 +135,12 @@ host.
   app then does what clicking the browser's notification would have done
   (for a channel message, open that channel). This works once; only the 20
   most recent notifications are kept. Call it as you bring the app's view to
-  the front, within a second either way: the app then knows the view came up
-  for that notification, and does not count the conversation the person had
-  open as read (docs/SECURITY_MODEL.md, *Read on another device*).
+  the front, within a second either way: for a notification the app acts on
+  (a channel message's), it then knows the view came up for that one, and
+  does not count the conversation the person had open as read until they use
+  the view (docs/SECURITY_MODEL.md, *Read on another device*). A notification
+  it does not act on (a DM's, a join's) opens nothing, so the view shows what
+  was open, which counts as it would with no tap.
 
 ### `isForeground() → boolean`
 

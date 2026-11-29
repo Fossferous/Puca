@@ -59,7 +59,14 @@
  * Tasks; a notification about a whole server counts for a channel of it):
  * brought up for something else, the one left open was never in front of
  * anybody. It stays unread here (the next input with it on screen reads it),
- * and what was clicked is read when it opens.
+ * and what was clicked is read when it opens. The same holds for every other
+ * moment until the person does something in the page: while the only sign of
+ * anybody is a return that a notification for something else caused, nothing
+ * that notification is not for is read (a message arriving in the one left
+ * open, or the catch-up after waking, while the clicked one's switch still
+ * waits on the network), and an arrival in the first RETURN_SETTLE_MS after
+ * a return waits for the return's own moment, the page perhaps not yet told
+ * which notification it was.
  *
  * Chat starts one per signed-in session (`startConversationReader`) and stops
  * it at sign-out. Púca Notes never reaches this module.
@@ -205,7 +212,19 @@ export function startConversationReader(view: ReadView): ConversationReader {
     let arrivalTimer: ReturnType<typeof setTimeout> | null = null;
     let arrivalKey: string | null = null;
     let returnTimer: ReturnType<typeof setTimeout> | null = null;
+    /** When the window last came back in front (Date.now() ms). */
+    let lastReturnAt = Number.NEGATIVE_INFINITY;
+    /** Is that return the only sign of anybody since (no input, no send)? */
+    let presenceByReturn = false;
     const unlisten: (() => void)[] = [];
+
+    /** Was the window brought up, with nothing done in it since, by a click on
+     *  a notification that is not for `key` (see the header)? */
+    const broughtUpForAnother = (key: string): boolean => {
+        if (!presenceByReturn) return false;
+        const click = lastNotificationClick();
+        return click !== null && click.atMs >= lastReturnAt - RETURN_SETTLE_MS && !targetIncludes(click, key);
+    };
 
     /** The open conversation, if everything but the person holds. */
     const readable = (): OpenConversation | null => {
@@ -218,9 +237,12 @@ export function startConversationReader(view: ReadView): ConversationReader {
     const attempt = (personsOwn: boolean): boolean => {
         if (stopped) return false;
         const now = Date.now();
-        if (personsOwn && !locked && shownInFront()) presenceMs = now;
+        if (personsOwn && !locked && shownInFront()) {
+            presenceMs = now;
+            presenceByReturn = false;
+        }
         const conv = readable();
-        if (!conv || now - presenceMs >= SEEN_INPUT_SECS * 1000) {
+        if (!conv || now - presenceMs >= SEEN_INPUT_SECS * 1000 || broughtUpForAnother(conv.key)) {
             pending = view.open()?.key ?? null;
             return false;
         }
@@ -241,6 +263,7 @@ export function startConversationReader(view: ReadView): ConversationReader {
 
     const onInput = () => {
         presenceMs = Date.now();
+        presenceByReturn = false; // somebody is here, looking at what is on screen
         locked = false; // nothing reaches the page behind a lock screen
         retry();
     };
@@ -258,6 +281,7 @@ export function startConversationReader(view: ReadView): ConversationReader {
                     // A suspend or a lock: whoever was here before it is not
                     // known to be here after it.
                     presenceMs = Number.NEGATIVE_INFINITY;
+                    presenceByReturn = false;
                     if (e?.payload?.reason === 'lock') locked = true;
                 });
                 const offUnlock = await listen(UNLOCK_EVENT, () => { locked = false; });
@@ -275,23 +299,24 @@ export function startConversationReader(view: ReadView): ConversationReader {
             const at = Date.now();
             // Somebody brought the window up: a click on the taskbar, Alt+Tab,
             // or a notification of Púca's.
-            if (!locked && shownInFront()) presenceMs = at;
+            lastReturnAt = at;
+            if (!locked && shownInFront()) {
+                presenceMs = at;
+                presenceByReturn = true;
+            }
             const key = view.open()?.key ?? null;
             if (returnTimer !== null) clearTimeout(returnTimer);
             returnTimer = setTimeout(() => {
                 returnTimer = null;
+                const open = view.open()?.key ?? null;
                 // Left meanwhile (the notification's own conversation opened,
-                // or the person went elsewhere): that one's own moment reads it.
-                if (key === null || view.open()?.key !== key) return;
-                const click = lastNotificationClick();
-                if (click !== null && click.atMs >= at - RETURN_SETTLE_MS && !targetIncludes(click, key)) {
-                    // Brought up for something else, its conversation still on
-                    // its way or not to be found: what this one holds was never
-                    // in front of anybody. Unread here; the next input with it
-                    // on screen reads it.
-                    pending = key;
-                    return;
-                }
+                // or the person went elsewhere): that one's own moment reads
+                // it, unless an arrival in it waited for this one (below).
+                if (open === null || (open !== key && pending !== open)) return;
+                // Brought up for something else, its conversation still on its
+                // way or not to be found, what this one holds was never in
+                // front of anybody: attempt refuses it (broughtUpForAnother)
+                // and the next input with it on screen reads it.
                 attempt(false);
             }, RETURN_SETTLE_MS);
         },
@@ -302,17 +327,25 @@ export function startConversationReader(view: ReadView): ConversationReader {
             arrivalTimer = setTimeout(() => {
                 arrivalTimer = null;
                 if (view.open()?.key !== arrivalKey) return;
+                if (presenceByReturn && Date.now() - lastReturnAt < RETURN_SETTLE_MS && returnTimer !== null) {
+                    // The window came back a moment ago and the page may not
+                    // yet be told which notification brought it up: the
+                    // return's own moment reads it, by the same rule.
+                    pending = arrivalKey;
+                    return;
+                }
                 attempt(false);
             }, ARRIVAL_SETTLE_MS);
         },
         retry,
         caughtUp: () => {
             const conv = readable();
-            return conv !== null && pending !== conv.key;
+            return conv !== null && pending !== conv.key && !broughtUpForAnother(conv.key);
         },
         stop: () => {
             stopped = true;
             pending = null;
+            presenceByReturn = false;
             arrivalKey = null;
             if (arrivalTimer !== null) clearTimeout(arrivalTimer);
             arrivalTimer = null;
