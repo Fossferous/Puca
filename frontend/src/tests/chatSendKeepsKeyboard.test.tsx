@@ -80,7 +80,6 @@ vi.stubGlobal('fetch', vi.fn(async (url: string) => {
 }));
 
 const { Chat } = await import('../components/Chat');
-const { wsClient } = await import('../api/websocket');
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -113,33 +112,7 @@ async function mountChat() {
     await settle();
 }
 
-/** A frame as the socket hands it to the client. */
-const frame = async (type: string, payload: unknown) => {
-    await act(async () => {
-        (wsClient as unknown as { handleMessage(m: unknown): void }).handleMessage({ type, payload });
-    });
-    await settle();
-};
-const typing = (room: string, id: number, username: string) =>
-    frame('UserTyping', { room_id: room, user: { id, username } });
-const message = (room: string, id: number, username: string, text: string, n: number) =>
-    frame('ChatMessage', {
-        room_id: room,
-        sender: { id, username },
-        content: text,
-        timestamp: 1_795_000_000 + n,
-        message_id: `m-${n}`,
-    });
-const indicator = () => document.querySelector('.typing-indicator')?.textContent ?? null;
 
-async function openChannel(name: string) {
-    const row = [...document.querySelectorAll('.channel-list .channel')].find(c => c.textContent?.includes(name));
-    expect(row, `the #${name} row`).toBeTruthy();
-    await act(async () => { (row as HTMLElement).click(); });
-    for (let i = 0; i < 40 && !header().includes(name); i++) await settle();
-    expect(header()).toContain(name);
-    await settle();
-}
 
 const composerBox = () => document.querySelector<HTMLTextAreaElement>('textarea.message-textarea')!;
 const sendButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
