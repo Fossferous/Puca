@@ -4,6 +4,30 @@ User-facing changes per release, newest first. The desktop updater shows the
 one-line summary; this file is the full story. Versions follow
 `frontend/src-tauri/tauri.conf.json`.
 
+## 0.9.871 — 2026-11-29
+
+Send sends at the first press on a phone, and a security update to the URL library
+### Fixed
+
+- **Send sends at the first press on a phone.** Pressing Send while typing put
+  the keyboard away instead of sending, and Send had to be pressed a second
+  time: the press brought the bottom bar back and moved the message box up
+  under the finger, so the press landed below the button. Now, while the
+  keyboard is up, Send (and the task toggle and the cancel-reply button beside
+  the message box) keeps the keyboard up and works at the first press. With the
+  keyboard already put away, or on a computer, nothing changes. This comes
+  with the update; no new install is needed.
+
+### Security
+
+- **The URL library is updated.** The library Púca's server and desktop app
+  use to read web addresses, url, had a flaw where an address with many
+  nested `blob:` parts could crash whatever asked for its origin
+  (RUSTSEC-2026-0592). Púca's own code asks only of push-service addresses it
+  has already checked, which cannot take that shape; the libraries it builds
+  on may ask too, so it is now on the fixed version, 2.5.9. This comes with
+  the server update and the desktop app update.
+
 ## 0.9.870 — 2026-11-23
 
 Decrypted copies the app makes leave the disk once let go, pictures and videos lose their hidden metadata in every format, and remote-control fixes
