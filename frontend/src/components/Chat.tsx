@@ -7465,6 +7465,18 @@ export function Chat({ onLogout }: ChatProps) {
                             disabled={!canSendHere || pendingAttachments.some(a => a.status === 'uploading')}
                             title={pendingAttachments.some(a => a.status === 'uploading') ? 'Waiting for the upload to finish' : undefined}
                             aria-label="Send message"
+                            // A press must not take the focus from the message
+                            // box. On a phone that blur put the soft keyboard down
+                            // at the press, the page re-laid out under the finger
+                            // (the bottom bar back, the composer moved), and the
+                            // release landed elsewhere: no click, so Send needed a
+                            // second press (the owner's report, 2026-11-29). The
+                            // click still comes, and sends, with the keyboard up.
+                            // mousedown ONLY: a tap's focus move rides its mouse
+                            // compatibility events, and in WebKit (the iPhone) a
+                            // prevented pointerdown also cancels the click, so Send
+                            // would never fire there (measured in Edge and WebKit).
+                            onMouseDown={(e) => e.preventDefault()}
                         >
                             <SendIcon className="send-icon" />
                             <span className="send-label">Send</span>
