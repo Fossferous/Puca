@@ -40,6 +40,7 @@ import { API_BASE_URL } from './config';
 import { isMobile, isTauri } from './platform';
 import { hostShowsNotifications } from './embedHost';
 import { deferNav } from './mobileApp';
+import { noteNotificationTap } from './notificationClicks';
 import { currentUserIdFromToken } from './auth';
 import { getMutedServers, getServerNotifyLevel } from '../components/mutedServersStore';
 import { getMutedChannels } from '../components/mutedChannelsStore';
@@ -348,6 +349,10 @@ export async function sendTestPush(): Promise<void> {
 
 function takeNav(target: unknown): void {
     if (typeof target !== 'string' || !NAV_RE.test(target)) return;
+    // The window the worker brought up is for this target, not for the
+    // conversation left open (api/notificationClicks.ts): it focused the
+    // window first, so the page hears this after its focus.
+    noteNotificationTap(target);
     deferNav(target);
     window.dispatchEvent(new CustomEvent('sovereign-navigate'));
 }

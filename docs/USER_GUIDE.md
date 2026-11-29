@@ -1665,13 +1665,17 @@ messages*.
     not count, nor does using the PC somewhere else (another window, another
     monitor).
 
-  It is read at these moments: when you open the conversation, when you come
-  back to the window, when you send in it, a moment after a message arrives
-  in it, and, if one of those did not count, the next time you click, type,
-  scroll or touch in Púca, close what was over the conversation, or scroll
-  down to the newest messages. So a conversation left open on a PC nobody is
-  at takes nothing off your phone; it counts when you come back and use the
-  window. After Púca's connection drops and comes back, nothing read before
+  It is read at these moments: when you open the conversation, a moment after
+  you come back to the window, when you send in it, a moment after a message
+  arrives in it, and, if one of those did not count, the next time you click,
+  type, scroll or touch in Púca, close what was over the conversation, or
+  scroll down to the newest messages. So a conversation left open on a PC
+  nobody is at takes nothing off your phone; it counts when you come back and
+  use the window. Coming back by clicking or tapping the notification of
+  another conversation (or of another server, or a reminder) does not count
+  the one you had open: the one you clicked is read when it opens, and the
+  other stays unread until you use the window with it in front of you. After
+  Púca's connection drops and comes back, nothing read before
   it is told again (messages may have arrived meanwhile that this device never
   showed): once what it missed is on screen, the open conversation is read
   again by these same rules.

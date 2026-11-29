@@ -66,6 +66,7 @@ vi.mock('../components/blockStore', () => ({ getBlockedIds: () => blocks.ids }))
 import * as webPush from '../api/webPush';
 import { signOutWebPush, webPushOptedIn, setWebPushOptIn } from '../api/webPushLocal';
 import { ApiError } from '../api/client';
+import * as clicks from '../api/notificationClicks';
 
 const KEY = 'BKEY' + 'A'.repeat(83);   // 87 chars = 65 bytes, as a real key
 const OTHER_KEY = 'BOLD' + 'B'.repeat(83);
@@ -364,6 +365,24 @@ describe('a tap on a notification', () => {
         listener(new MessageEvent('message', { data: { type: 'puca-nav', nav: 'https://evil.example' } }));
         listener(new MessageEvent('message', { data: { type: 'other', nav: 'dm:x' } }));
         expect(nav.deferNav.mock.calls).toEqual([['server:srv-1']]);
+    });
+
+    // The review of b6403163: the worker focuses the window and only then posts
+    // the target, so the page's return would read the conversation left open
+    // unless it knows the window came up for something else
+    // (api/notificationClicks.ts).
+    it("the worker's target is noted as what the window came up for; a message that is not one notes nothing", () => {
+        clicks.resetNotificationClicks();
+        window.history.replaceState(null, '', '/');
+        webPush.installWebPushNav(window);
+        const listener = swListeners[swListeners.length - 1];
+        listener(new MessageEvent('message', { data: { type: 'other', nav: 'dm:x' } }));
+        listener(new MessageEvent('message', { data: { type: 'puca-nav', nav: 'https://evil.example' } }));
+        expect(clicks.lastNotificationClick()).toBeNull();
+        listener(new MessageEvent('message', { data: { type: 'puca-nav', nav: 'dm:conv-1' } }));
+        expect(clicks.lastNotificationClick()).toMatchObject({ conversation: 'dm:conv-1', server: null });
+        listener(new MessageEvent('message', { data: { type: 'puca-nav', nav: 'server:srv-1' } }));
+        expect(clicks.lastNotificationClick()).toMatchObject({ conversation: null, server: 'srv-1' });
     });
 
     it('is not installed in the desktop or Android app', () => {

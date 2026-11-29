@@ -282,3 +282,41 @@ export function navForGroupKey(key: string): string | null {
     }
     return null;
 }
+
+/** What a notification is for: ONE conversation, by its key ('dm:<id>',
+ *  'chan:<server>:<channel>'), and the server it is in or about; both null
+ *  for anything else (the task reminder, Friends, a clip approval). */
+export interface NotificationTarget {
+    conversation: string | null;
+    server: string | null;
+}
+const NO_TARGET: NotificationTarget = { conversation: null, server: null };
+
+/** A notification key's target: a DM's or a channel's conversation, or the
+ *  server of a join or of a whole server's channels (Android's 'chan:<server>'). */
+export function targetOfKey(key: string | null | undefined): NotificationTarget {
+    if (!key) return NO_TARGET;
+    if (/^dm:[^:]+$/.test(key)) return { conversation: key, server: null };
+    const chan = /^chan:([^:]+)(?::([^:]+))?$/.exec(key);
+    if (chan) return { conversation: chan[2] ? key : null, server: chan[1] };
+    const join = /^join:([^:]+)$/.exec(key);
+    return join ? { conversation: null, server: join[1] } : NO_TARGET;
+}
+
+/** A navigation target's ('dm:<id>', 'channel:<server>:<channel>',
+ *  'server:<id>', …): the inverse of navForGroupKey. */
+export function targetOfNav(nav: string | null | undefined): NotificationTarget {
+    if (!nav) return NO_TARGET;
+    if (/^dm:[^:]+$/.test(nav)) return { conversation: nav, server: null };
+    const chan = /^channel:([^:]+):([^:]+)$/.exec(nav);
+    if (chan) return { conversation: channelGroupKey(chan[1], chan[2]), server: chan[1] };
+    const server = /^server:([^:]+)$/.exec(nav);
+    return server ? { conversation: null, server: server[1] } : NO_TARGET;
+}
+
+/** Is conversation `key` what a notification for `target` is for: that very
+ *  conversation, or, for one about a whole server, a channel of that server? */
+export function targetIncludes(target: NotificationTarget, key: string): boolean {
+    if (target.conversation !== null) return target.conversation === key;
+    return target.server !== null && key.startsWith(`chan:${target.server}:`);
+}

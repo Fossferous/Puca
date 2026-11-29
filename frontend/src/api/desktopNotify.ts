@@ -47,6 +47,7 @@ import {
 } from './notifyGroups';
 import { type WorkerRead, closeWorkerNotifications, closeWorkerNotificationsFor, pageToldAwayForPush } from './webPushLocal';
 import { type ConversationRead, noteConversationActivity } from './readElsewhere';
+import { noteNotificationClick } from './notificationClicks';
 
 export type NotifyDecision =
     /** `quiet`: it only updated its conversation's notification where it
@@ -191,9 +192,12 @@ function groupingOn(): boolean {
  * count goes, and the conversation opens. The caller's own action when this
  * page still has it; otherwise (a toast left from before a reload) the place
  * its key names. The task reminder's toast (TASKS_DUE_KEY) comes through
- * here too, and opens the Reminders view.
+ * here too, and opens the Reminders view. The window it brought up is for
+ * this one (api/notificationClicks.ts): coming back by it reads nothing of
+ * the conversation left open.
  */
 export function activateConversation(key: string): void {
+    noteNotificationClick(key);
     const act = activations.get(key);
     seeConversation(key);
     if (act) { act(); return; }
@@ -534,6 +538,9 @@ function showWebNotification(key: string, step: Pick<GroupStep, 'pop' | 'title' 
         const n = new Notification(step.title, options);
         webLive.set(key, n);
         n.onclick = () => {
+            // Said before the window is raised (activateConversation says it
+            // again): the window coming up is for this conversation.
+            noteNotificationClick(key);
             void focusApp();
             activateConversation(key);
             n.close();
@@ -805,7 +812,13 @@ export function notifyNewMessage(opts: {
     if (!decision.fire) return decision;
 
     if (host) {
-        notifyHost({ title: opts.title, body: 'New message', key: opts.notifyKey ?? opts.title, kind: 'message' }, opts.onActivate);
+        // Tapped in the host: the view it brings up is for this conversation
+        // (api/notificationClicks.ts). Only where a tap does something.
+        const onActivate = opts.onActivate;
+        notifyHost(
+            { title: opts.title, body: 'New message', key: opts.notifyKey ?? opts.title, kind: 'message' },
+            onActivate ? () => { noteNotificationClick(opts.group?.key); onActivate(); } : undefined,
+        );
         return decision;
     }
 
@@ -883,6 +896,9 @@ export function notifyNewMessage(opts: {
             silent: true, // the app plays its own sound; two is jarring
         });
         n.onclick = () => {
+            // The window it brings up is for this conversation
+            // (api/notificationClicks.ts).
+            noteNotificationClick(opts.group?.key);
             void focusApp();
             opts.onActivate?.();
             n.close();
@@ -933,7 +949,10 @@ export function notifyTasksDue(count: number, due: DueReminder[] = []): void {
     const body = count === 1 ? 'A task is due' : `${count} tasks are due`;
 
     // Chat.tsx reads the ids to flash the item; Púca Notes opens its note (above).
+    // Only ever a click (every path below): the window it brings up is for
+    // Reminders, no conversation (api/notificationClicks.ts).
     const openReminders = () => {
+        noteNotificationClick(TASKS_DUE_KEY);
         try { window.dispatchEvent(new CustomEvent('sovereign:open-reminders', { detail: { ids: due.map(d => d.id) } })); } catch { /* non-DOM env */ }
     };
 

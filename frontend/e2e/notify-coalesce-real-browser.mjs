@@ -53,7 +53,11 @@
 // counted) read nothing and tell nobody (the review's M1); the stand-in
 // shell's own lock event, a message 5 s later and the unlock alone read
 // nothing (L1); a real click, and after the unlock a real key, read it and
-// send ConversationSeen in the fixture's bytes, once; a stopped reader (signed
+// send ConversationSeen in the fixture's bytes, once; the window back in
+// front by a click on ANOTHER conversation's toast (the reader's return, then
+// the stand-in shell's own toast-activated, as toasts.rs orders them) reads
+// nothing of the one left open and tells nobody, while back with no click
+// reads it (CONTROL); a stopped reader (signed
 // out) reads nothing; a socket whose server did not confirm `read_elsewhere`
 // is told nothing (CONTROL). NEGATIVE CONTROL: the 0.9.860 module, which has
 // no listener, keeps every toast through the same frames, so it fails.
@@ -559,6 +563,35 @@ async function sayingSo(page) {
     const typed = await state();
     ck(typed.sent.length === 2 && JSON.stringify(typed.sent[1]) === JSON.stringify(want) && typed.marks.length === 2,
         'read elsewhere, desktop: then a real key in the window reads it and says so', JSON.stringify(typed));
+    // The review of b6403163: back to the window by a click on ANOTHER
+    // conversation's toast. The shell raises the window and only then tells
+    // the page which toast it was (toasts.rs `activated`): the reader's return
+    // first, then the stand-in shell's own `toast-activated` for the DM,
+    // through the real event plumbing to the real module's listener. #random,
+    // left open, was never in front of anybody.
+    const awayWhileCarolWrites = async (id) => {
+        await page.evaluate(() => { window.__focused = false; });
+        await arrives(id);
+        await page.waitForTimeout(1800);
+        await page.evaluate(() => { window.__focused = true; });
+    };
+    await awayWhileCarolWrites('r4');
+    const refused = await state();
+    const toastHeard = await page.evaluate(() => {
+        window.__reader.returned();
+        return window.__shell.emit('toast-activated', 'dm:c1');
+    });
+    await page.waitForTimeout(1800);
+    const clickedAway = await state();
+    ck(refused.sent.length === 2 && toastHeard >= 1 && clickedAway.sent.length === 2 && clickedAway.marks.length === 2,
+        "read elsewhere, desktop: back by a click on the DM's toast (the window raised first, toast-activated after it): #random, left open, is not read and nobody is told",
+        `(toast-activated heard by ${toastHeard}; ${clickedAway.sent.length} frames, ${clickedAway.marks.length} read marks)`);
+    // CONTROL: back to the window by itself, the same #random is read and told.
+    await page.evaluate(() => { window.__reader.returned(); });
+    await page.waitForTimeout(1800);
+    const cameBack = await state();
+    ck(cameBack.sent.length === 3 && JSON.stringify(cameBack.sent[2]) === JSON.stringify(want) && cameBack.marks.length === 3,
+        'CONTROL read elsewhere, desktop: back to the window with no click, #random is read a moment later and told once', JSON.stringify(cameBack));
     // Signed out: the reader stops listening (a click reads nothing more, and
     // the shell's lock event has no listener left).
     await page.evaluate(() => { window.__reader.stop(); });
@@ -568,7 +601,7 @@ async function sayingSo(page) {
     await page.mouse.click(600, 400);
     await page.waitForTimeout(100);
     const lockAfter = await page.evaluate(() => window.__shell.emit('system-suspend-or-lock', { reason: 'lock' }));
-    ck((await state()).sent.length === 2 && lockAfter === 0, 'read elsewhere, desktop: a stopped reader (signed out) reads nothing more and listens for nothing', `(lock heard by ${lockAfter})`);
+    ck((await state()).sent.length === 3 && lockAfter === 0, 'read elsewhere, desktop: a stopped reader (signed out) reads nothing more and listens for nothing', `(lock heard by ${lockAfter})`);
 }
 
 for (const [name, module] of [['now', READ_NOW], ['0.9.860 (control)', READ_AT_860]]) {

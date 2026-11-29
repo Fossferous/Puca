@@ -412,6 +412,26 @@ describe('pending navigation', () => {
         }
     });
 
+    // The review of b6403163: the app comes to the front before Chat opens
+    // the tap's target, and coming back reads the conversation left open
+    // unless it knows the tap was for something else (api/notificationClicks.ts).
+    it("a tap's target is noted as what the app came to the front for", async () => {
+        const m = await freshModule();
+        const clicks = await import('../api/notificationClicks'); // the instance m imports
+        m.installMobileNav();
+        await settle();
+        expect(clicks.lastNotificationClick()).toBeNull();
+        h.listeners[0]({ target: 'dm:abc' });
+        expect(clicks.lastNotificationClick()).toMatchObject({ conversation: 'dm:abc', server: null });
+        h.listeners[0]({ target: 'server:s1' });
+        expect(clicks.lastNotificationClick()).toMatchObject({ conversation: null, server: 's1' });
+        h.listeners[0]({ target: 'channel:s1:7' });
+        expect(clicks.lastNotificationClick()).toMatchObject({ conversation: 'chan:s1:7', server: 's1' });
+        h.listeners[0]({ target: 'friends' });
+        expect(clicks.lastNotificationClick()).toMatchObject({ conversation: null, server: null });
+        m.consumePendingNav();
+    });
+
     it('deferNav puts a not-yet-actionable target back for the next attempt', async () => {
         const m = await freshModule();
         m.installMobileNav();

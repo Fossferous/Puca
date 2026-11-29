@@ -38,21 +38,35 @@
  *    off the phone as it buzzed.
  *
  * THE MOMENTS, and no others: the conversation's history loaded on opening
- * it ('opened'); the window back in front ('returned', Chat's focus and
- * visibility listener); the person sent in it ('sent'); a message arrived in
- * it, ARRIVAL_SETTLE_MS later and once per burst (`arrived`), which includes
- * Chat's catch-up after a reconnect putting what the socket missed in the
- * list (nothing read before a new socket is told over it: readElsewhere.ts).
- * Refused at one of those, the open conversation is remembered as unread
- * here, and read at the next thing the person does that may have put it in
- * front of them (`retry`): input in the page, the list uncovered (a dialog
- * or Notes closed), or scrolled to its end. Nothing is polled, nothing waits on a
- * probe, and a conversation left is forgotten.
+ * it ('opened'); the window back in front (`returned`, Chat's focus and
+ * visibility listener), RETURN_SETTLE_MS later; the person sent in it
+ * ('sent'); a message arrived in it, ARRIVAL_SETTLE_MS later and once per
+ * burst (`arrived`), which includes Chat's catch-up after a reconnect putting
+ * what the socket missed in the list (nothing read before a new socket is
+ * told over it: readElsewhere.ts). Refused at one of those, the open
+ * conversation is remembered as unread here, and read at the next thing the
+ * person does that may have put it in front of them (`retry`): input in the
+ * page, the list uncovered (a dialog or Notes closed), or scrolled to its
+ * end. Nothing is polled, nothing waits on a probe, and a conversation left
+ * is forgotten.
+ *
+ * COMING BACK BY A NOTIFICATION. A click on a notification brings the window
+ * up before it opens what the notification was about, and the page may hear
+ * which one only after the window's focus (api/notificationClicks.ts). So the
+ * window back in front reads the conversation left open only RETURN_SETTLE_MS
+ * later, if it is still the open one and no notification clicked just before
+ * or since was for something else (another conversation, another server,
+ * Tasks; a notification about a whole server counts for a channel of it):
+ * brought up for something else, the one left open was never in front of
+ * anybody. It stays unread here (the next input with it on screen reads it),
+ * and what was clicked is read when it opens.
  *
  * Chat starts one per signed-in session (`startConversationReader`) and stops
  * it at sign-out. Púca Notes never reaches this module.
  */
 import { hostSaysForeground } from './embedHost';
+import { lastNotificationClick } from './notificationClicks';
+import { targetIncludes } from './notifyGroups';
 import { appIsForeground, isTauri } from './platform';
 import { reportConversationSeen } from './readElsewhere';
 
@@ -65,6 +79,15 @@ export const SEEN_INPUT_SECS = 60;
  *  the last of a burst: one read mark for a burst, and the re-check at that
  *  moment drops it if the person has gone (Chat's live debounce). */
 export const ARRIVAL_SETTLE_MS = 1500;
+
+/** The window back in front reads the open conversation this long after
+ *  (once: a second return starts it again), and a notification clicked this
+ *  long before it counts for it too. Long enough for the page to hear which
+ *  notification brought the window up, however the two messages were
+ *  ordered: the shell's raise and its `toast-activated`, the worker's focus
+ *  and its `puca-nav`, Android's resume and its `navigate`, each a few
+ *  milliseconds apart (api/notificationClicks.ts). */
+export const RETURN_SETTLE_MS = 1500;
 
 /** The shell's events (frontend/src-tauri/src/session_events.rs). */
 export const LOCK_EVENT = 'system-suspend-or-lock';
@@ -140,14 +163,20 @@ function shownInFront(): boolean {
     return document.visibilityState === 'visible' && personIsLooking();
 }
 
-export type ReadMoment = 'opened' | 'returned' | 'sent';
+export type ReadMoment = 'opened' | 'sent';
 
 export interface ConversationReader {
     /** A moment the open conversation may have been read (see the header).
      *  Reads it if the rule holds, else remembers it is unread here. Says
-     *  whether it read. 'returned' and 'sent' are the person's own doing and
-     *  count as somebody being there. */
+     *  whether it read. 'sent' is the person's own doing and counts as
+     *  somebody being there. */
     read(moment: ReadMoment): boolean;
+    /** The window came back in front (Chat's focus and visibility listener):
+     *  somebody is here now, the person's own doing however they came back,
+     *  and the conversation open now is read RETURN_SETTLE_MS later if it is
+     *  still the open one and no notification clicked meanwhile, or just
+     *  before, brought the window up for another (see the header). */
+    returned(): void;
     /** A message arrived in conversation `key` (live, or put in the list by
      *  the catch-up after a reconnect): read ARRIVAL_SETTLE_MS after the last
      *  of a burst, if it is still the open one and the rule holds. */
@@ -175,6 +204,7 @@ export function startConversationReader(view: ReadView): ConversationReader {
     let pending: string | null = null;
     let arrivalTimer: ReturnType<typeof setTimeout> | null = null;
     let arrivalKey: string | null = null;
+    let returnTimer: ReturnType<typeof setTimeout> | null = null;
     const unlisten: (() => void)[] = [];
 
     /** The open conversation, if everything but the person holds. */
@@ -239,7 +269,32 @@ export function startConversationReader(view: ReadView): ConversationReader {
     }
 
     return {
-        read: (moment) => attempt(moment === 'returned' || moment === 'sent'),
+        read: (moment) => attempt(moment === 'sent'),
+        returned: () => {
+            if (stopped) return;
+            const at = Date.now();
+            // Somebody brought the window up: a click on the taskbar, Alt+Tab,
+            // or a notification of Púca's.
+            if (!locked && shownInFront()) presenceMs = at;
+            const key = view.open()?.key ?? null;
+            if (returnTimer !== null) clearTimeout(returnTimer);
+            returnTimer = setTimeout(() => {
+                returnTimer = null;
+                // Left meanwhile (the notification's own conversation opened,
+                // or the person went elsewhere): that one's own moment reads it.
+                if (key === null || view.open()?.key !== key) return;
+                const click = lastNotificationClick();
+                if (click !== null && click.atMs >= at - RETURN_SETTLE_MS && !targetIncludes(click, key)) {
+                    // Brought up for something else, its conversation still on
+                    // its way or not to be found: what this one holds was never
+                    // in front of anybody. Unread here; the next input with it
+                    // on screen reads it.
+                    pending = key;
+                    return;
+                }
+                attempt(false);
+            }, RETURN_SETTLE_MS);
+        },
         arrived: (key) => {
             if (stopped) return;
             arrivalKey = key;
@@ -261,6 +316,8 @@ export function startConversationReader(view: ReadView): ConversationReader {
             arrivalKey = null;
             if (arrivalTimer !== null) clearTimeout(arrivalTimer);
             arrivalTimer = null;
+            if (returnTimer !== null) clearTimeout(returnTimer);
+            returnTimer = null;
             for (const off of unlisten.splice(0)) safeOff(off);
         },
     };

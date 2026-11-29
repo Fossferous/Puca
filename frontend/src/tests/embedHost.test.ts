@@ -6,6 +6,7 @@ import {
     screenShareAvailable, type EmbedNotification,
 } from '../api/embedHost';
 import { notifyNewMessage, sendTestNotification } from '../api/desktopNotify';
+import { lastNotificationClick, resetNotificationClicks } from '../api/notificationClicks';
 import { loadSettings } from '../components/settingsStore';
 
 /**
@@ -251,6 +252,24 @@ describe('a host that shows notifications', () => {
         // Once only.
         expect(activateHostNotification(shown[0].id)).toBe(false);
         expect(onActivate).toHaveBeenCalledTimes(1);
+    });
+
+    // The review of b6403163: the view a tap brings up is for the tap's
+    // conversation, not the one left open (api/notificationClicks.ts).
+    it("a tap says what the view it brings up is for: its conversation; a notification with no action still registers none", () => {
+        resetNotificationClicks();
+        const onActivate = vi.fn();
+        notifyNewMessage({
+            title: 'bob sent you a message', isOwn: false, isMuted: false, notifyKey: 'dm:c1', onActivate,
+            group: { key: 'dm:c1', kind: 'dm', where: 'bob', author: 'bob', messageId: 'm1' },
+        });
+        expect(lastNotificationClick()).toBeNull();
+        expect(activateHostNotification(shown[0].id)).toBe(true);
+        expect(lastNotificationClick()).toMatchObject({ conversation: 'dm:c1', server: null });
+        expect(onActivate).toHaveBeenCalledTimes(1);
+        // CONTROL: no action, nothing to hand back, as before.
+        notifyNewMessage({ title: 'carol joined Alpha', isOwn: false, isMuted: false, notifyKey: 'join:s1' });
+        expect(activateHostNotification(shown[1].id)).toBe(false);
     });
 
     it('is not sent one while the host says the app is on screen', () => {

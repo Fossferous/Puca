@@ -27,6 +27,16 @@
  *    chatCoverCoverage.test.ts finds the rest by their stylesheets).
  * Against c9d6c389's sources all six fail.
  *
+ * The review of b6403163 found the window brought up by a click on ANOTHER
+ * conversation's notification reading the one left open (every click raises
+ * the window before it opens its conversation). Driven through each door a
+ * click comes through, in its own order: the desktop app's toast-activated,
+ * the web app's own Notification, the push worker's puca-nav, and a
+ * navigation from outside React, beside their controls (the conversation's
+ * own notification, a plain return). Against b6403163's Chat.tsx,
+ * conversationReads.ts, desktopNotify.ts, webPush.ts and mobileApp.ts seven
+ * fail; the controls pass.
+ *
  * The harness is chatNotesDesktop.test.tsx's: the real Chat under jsdom, the
  * socket client's frames delivered as the server sends them, a signed-in
  * account (a token naming user 99) whose socket's server confirms
@@ -103,12 +113,26 @@ vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body), headers: new Headers() } as unknown as Response;
 }));
 
+// The desktop app's door for a toast's click (desktopNotify.ts
+// listenForToastClicks): listened for once, when the module loads in the
+// desktop app, so it is loaded first as the desktop app and its listener kept
+// (beforeEach starts h.shell over).
+h.tauri = true;
+await import('../api/desktopNotify');
+for (let i = 0; i < 50 && !h.shell.get('toast-activated')?.length; i++) await new Promise(r => setTimeout(r, 0));
+const toastActivated = h.shell.get('toast-activated')?.[0];
+h.tauri = false;
 const { Chat } = await import('../components/Chat');
 const { wsClient } = await import('../api/websocket');
 const { ImageLightbox } = await import('../components/ImageLightbox');
 const { VideoPlayer } = await import('../components/VideoPlayer');
 const { AppDialogs } = await import('../components/AppDialogs');
 const { askConfirm } = await import('../api/appDialogs');
+const { activateConversation } = await import('../api/desktopNotify');
+const { channelGroupKey, dmGroupKey } = await import('../api/notifyGroups');
+const { requestNavigation } = await import('../api/mobileApp');
+const { resetNotificationClicks } = await import('../api/notificationClicks');
+const { installWebPushNav } = await import('../api/webPush');
 /** The shell's names (session_events.rs; conversationReads.test.ts pins them). */
 const LOCK_EVENT = 'system-suspend-or-lock';
 const UNLOCK_EVENT = 'system-session-unlock';
@@ -148,6 +172,11 @@ const fireShell = (name: string, payload?: unknown) => act(async () => {
 });
 /** Past the 1.5 s a burst in the open conversation waits before it is read. */
 const pastBurst = () => wait(1700);
+/** Past the 1.5 s the window back in front waits before it reads the open
+ *  conversation (conversationReads.ts RETURN_SETTLE_MS). */
+const pastReturn = () => wait(1700);
+/** A test that waits out several of those in real time. */
+const LONG = 15_000;
 const GENERAL = { id: 10, server_id: 's1', name: 'general', channel_type: 0, position: 0, parent_id: null };
 /** A message from bob in #general, as the server sends it: to the room, and
  *  the cross-channel report every member's notifications go by. */
@@ -193,6 +222,7 @@ beforeEach(() => {
     h.offsetMs = 0;
     h.history = [];
     frames = [];
+    resetNotificationClicks();
     vi.spyOn(document, 'hasFocus').mockImplementation(() => h.focused);
     vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => h.visibility);
     vi.spyOn(Date, 'now').mockImplementation(() => realNow() + h.offsetMs);
@@ -270,11 +300,13 @@ describe('the real Chat reads a conversation only when it is read', () => {
         await bobWrites();
         await pastBurst();
         await onWindow(new Event('focus'));
+        await pastReturn();
         expect(read()).toEqual(NOTHING);
         h.visibility = 'visible';
         await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+        await pastReturn();
         expect(read()).toEqual(READ_GENERAL);
-    });
+    }, LONG);
 
     it('a desktop app started in the tray marks the channel it opens on nothing; brought up, it reads it', async () => {
         h.visibility = 'hidden';
@@ -285,6 +317,7 @@ describe('the real Chat reads a conversation only when it is read', () => {
         h.visibility = 'visible';
         h.focused = true;
         await onWindow(new Event('focus'));
+        await pastReturn();
         expect(read()).toEqual(READ_GENERAL);
     });
 
@@ -297,6 +330,7 @@ describe('the real Chat reads a conversation only when it is read', () => {
         await bobWrites();
         await pastBurst();
         await onWindow(new Event('focus'));
+        await pastReturn();
         expect(read()).toEqual(NOTHING);
         await fireShell(UNLOCK_EVENT, { reason: 'unlock' });
         await bobWrites();
@@ -304,7 +338,7 @@ describe('the real Chat reads a conversation only when it is read', () => {
         expect(read()).toEqual(NOTHING);
         await key();
         expect(read()).toEqual(READ_GENERAL);
-    });
+    }, LONG);
 
     it('a DM opened is read and told, as a channel is (it keeps no cursor)', async () => {
         h.dms = [{ id: 'd1', other_user_id: 2, other_username: 'bob', other_display_name: null, last_message: null, last_message_at: null, created_at: '2026-09-01' }];
@@ -337,9 +371,10 @@ describe('the real Chat reads a conversation only when it is read', () => {
         // CONTROL: shown again, it is read, the gap's message on screen now.
         h.visibility = 'visible';
         await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+        await pastReturn();
         expect(host!.textContent).toContain('in the gap');
         expect(read()).toEqual(READ_GENERAL);
-    });
+    }, LONG);
 
     it("POSITIVE CONTROL: the next socket's catch-up, with somebody there, is read and told over it once it is on screen", async () => {
         await openGeneral();
@@ -456,4 +491,221 @@ describe('a message arriving under a layer over the whole window is not read unt
         await pastBurst();
         expect(read()).toEqual(READ_GENERAL);
     });
+});
+
+// The review of b6403163: coming back to the window counted the conversation
+// left open as read, even when what brought the window up was a click on
+// ANOTHER conversation's notification. Every click raises or focuses the
+// window before it opens its conversation (toasts.rs raises the window and
+// then tells the page which toast; the web app's worker focuses the window
+// and then posts the target; the page's own Notification focuses the window
+// and then opens it, the switch landing a render later), so the return read
+// #general, which was never in front of anybody, and took its notification
+// off the account's other devices.
+describe('the window brought up by a notification for another conversation reads nothing of the one left open', () => {
+    const CAROL = { id: 'd1', other_user_id: 3, other_username: 'carol', other_display_name: null, last_message: null, last_message_at: null, created_at: '2026-09-01' };
+    /** #general open and read; the window then behind another while bob
+     *  writes in it, so it is unread here (nobody in front). */
+    async function awayWhileBobWrites() {
+        h.dms = [CAROL];
+        await openGeneral();
+        await key();
+        h.focused = false;
+        await bobWrites();
+        await pastBurst();
+        expect(read()).toEqual(NOTHING);
+    }
+    /** What a click on a conversation's notification calls: the desktop app's
+     *  `toast-activated` listener and the web app's Notification onclick. */
+    const clickNotification = (key: string) => act(async () => { activateConversation(key); await new Promise(r => setTimeout(r, 0)); });
+
+    it("carol's DM notification clicked, the window raised before the page hears which (the desktop app): #general is not read; carol's DM is", async () => {
+        await awayWhileBobWrites();
+        h.focused = true;
+        await onWindow(new Event('focus'));
+        await clickNotification(dmGroupKey('d1'));
+        await wait(30);
+        expect(host!.querySelector('.chat-header')?.textContent).toContain('carol'); // the premise: it opened
+        await pastBurst();
+        expect(read()).toEqual({ marks: [], told: ['conversation_id:d1'] });
+    }, LONG);
+
+    it("the same with the page told first and the window's focus after it, before the switch is drawn (the page's own Notification)", async () => {
+        await awayWhileBobWrites();
+        h.focused = true;
+        await act(async () => {
+            activateConversation(dmGroupKey('d1'));
+            window.dispatchEvent(new Event('focus'));
+            await new Promise(r => setTimeout(r, 0));
+        });
+        await wait(30);
+        await pastBurst();
+        expect(read()).toEqual({ marks: [], told: ['conversation_id:d1'] });
+    }, LONG);
+
+    it('a notification whose conversation does not open (gone since): #general is not read for it; a key in the window, #general still on screen, reads it', async () => {
+        await awayWhileBobWrites();
+        h.focused = true;
+        await onWindow(new Event('focus'));
+        await clickNotification(dmGroupKey('gone'));
+        await wait(30);
+        await pastBurst();
+        expect(read()).toEqual(NOTHING);
+        await key();
+        expect(read()).toEqual(READ_GENERAL);
+    }, LONG);
+
+    it('POSITIVE CONTROL: back to the window by itself (the taskbar, Alt+Tab): #general is read and told', async () => {
+        await awayWhileBobWrites();
+        h.focused = true;
+        await onWindow(new Event('focus'));
+        await pastBurst();
+        expect(read()).toEqual(READ_GENERAL);
+    }, LONG);
+
+    it("CONTROL: #general's own notification clicked: #general is read and told", async () => {
+        await awayWhileBobWrites();
+        h.focused = true;
+        await onWindow(new Event('focus'));
+        await clickNotification(channelGroupKey('s1', 10));
+        await pastBurst();
+        expect(read()).toEqual(READ_GENERAL);
+    }, LONG);
+
+    // Found reproducing the above: a DM opened from outside React (a
+    // notification's click, an Android tap, a widget) asks for its history
+    // before the switch to it is drawn, and when the history came first its
+    // read went to the reader as whatever was open before: #general, never
+    // the DM. Here the history answers at once; in the app it needs the server
+    // to answer before React draws the switch.
+    it('a DM opened by a navigation whose history answers before the switch is drawn is read as itself, not as #general', async () => {
+        h.dms = [CAROL];
+        await openGeneral();
+        await key();
+        await act(async () => { requestNavigation(dmGroupKey('d1')); await new Promise(r => setTimeout(r, 0)); });
+        await wait(30);
+        expect(host!.querySelector('.chat-header')?.textContent).toContain('carol'); // the premise: it opened
+        expect(read()).toEqual({ marks: [], told: ['conversation_id:d1'] });
+    });
+
+    // Through the doors a click really comes through, in the order each
+    // delivers it, into the real Chat: the shell's own `toast-activated`
+    // (desktopNotify.ts's listener), the web app's own Notification's onclick
+    // (with its window.focus()), and the push worker's `puca-nav` message
+    // (webPush.ts's listener, after the worker focused the window).
+    const CAROL_DM = { message_id: 'c1', conversation_id: 'd1', sender: { id: 3, username: 'carol', display_name: null }, content: 'hey', timestamp: 1 };
+    const CAROL_TOLD = { marks: [], told: ['conversation_id:d1'] };
+    const carolOpened = () => expect(host!.querySelector('.chat-header')?.textContent).toContain('carol');
+
+    it("the desktop app's toast for carol's DM: the window raised, then the shell's toast-activated: #general is not read; carol's DM is", async () => {
+        expect(toastActivated).toBeTypeOf('function'); // the premise: the module's own listener
+        await awayWhileBobWrites();
+        h.focused = true;
+        await onWindow(new Event('focus')); // toasts.rs attention_main_window('raise')
+        await act(async () => { toastActivated!({ payload: dmGroupKey('d1') }); await new Promise(r => setTimeout(r, 0)); });
+        await wait(30);
+        carolOpened();
+        await pastReturn();
+        expect(read()).toEqual(CAROL_TOLD);
+    }, LONG);
+
+    it("CONTROL: the desktop app's toast for #general itself: #general is read and told", async () => {
+        await awayWhileBobWrites();
+        h.focused = true;
+        await onWindow(new Event('focus'));
+        await act(async () => { toastActivated!({ payload: channelGroupKey('s1', 10) }); await new Promise(r => setTimeout(r, 0)); });
+        await pastReturn();
+        expect(read()).toEqual(READ_GENERAL);
+    }, LONG);
+
+    /** The browser's Notification, as the web app sees it: granted, and every
+     *  one the page shows kept, with the window's focus() bringing the window
+     *  up (its focus event) as the browser does. */
+    async function withWebNotifications(body: (shown: { title: string; tag?: string; onclick: (() => void) | null }[]) => Promise<void>) {
+        const shown: { title: string; tag?: string; onclick: (() => void) | null }[] = [];
+        class FakeNotification {
+            static permission: NotificationPermission = 'granted';
+            static requestPermission = async () => 'granted' as NotificationPermission;
+            onclick: (() => void) | null = null;
+            onclose: (() => void) | null = null;
+            onerror: (() => void) | null = null;
+            title: string;
+            tag?: string;
+            constructor(title: string, options?: NotificationOptions) { this.title = title; this.tag = options?.tag; shown.push(this); }
+            close() { }
+        }
+        const g = globalThis as { Notification?: unknown };
+        const before = g.Notification;
+        g.Notification = FakeNotification;
+        vi.spyOn(window, 'focus').mockImplementation(() => { h.focused = true; window.dispatchEvent(new Event('focus')); });
+        try { await body(shown); } finally { if (before === undefined) delete g.Notification; else g.Notification = before; }
+    }
+
+    it("the web app's own notification of carol's DM clicked (it says so, focuses the window, opens the DM): #general is not read; carol's DM is", async () => {
+        await withWebNotifications(async (shown) => {
+            await awayWhileBobWrites();
+            await deliver('DirectMessage', CAROL_DM);
+            const n = shown.find(x => x.tag === dmGroupKey('d1'));
+            expect(n?.onclick).toBeTypeOf('function'); // the premise: the page showed it
+            await act(async () => { n!.onclick!(); await new Promise(r => setTimeout(r, 0)); });
+            await wait(30);
+            carolOpened();
+            await pastReturn();
+            expect(read()).toEqual(CAROL_TOLD);
+        });
+    }, LONG);
+
+    it("CONTROL: the web app's own notification of #general clicked: #general is read and told", async () => {
+        await withWebNotifications(async (shown) => {
+            await awayWhileBobWrites();
+            const n = shown.find(x => x.tag === channelGroupKey('s1', 10));
+            expect(n?.onclick).toBeTypeOf('function');
+            await act(async () => { n!.onclick!(); await new Promise(r => setTimeout(r, 0)); });
+            await pastReturn();
+            expect(read()).toEqual(READ_GENERAL);
+        });
+    }, LONG);
+
+    /** The web app with its push worker, webPush.ts's listener installed on
+     *  it as main.tsx does; `post` is a message from the worker. */
+    function withPushWorker(): { post: (data: unknown) => Promise<void>; done: () => void } {
+        const listeners: ((e: MessageEvent) => void)[] = [];
+        const sw = { addEventListener: (t: string, fn: (e: MessageEvent) => void) => { if (t === 'message') listeners.push(fn); }, startMessages() { } };
+        const w = window as unknown as Record<string, unknown>;
+        Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: sw });
+        w.PushManager = class { };
+        w.Notification = class { static permission = 'default'; };
+        installWebPushNav(window);
+        expect(listeners).toHaveLength(1); // the premise: the page listens to its worker
+        return {
+            post: (data) => act(async () => { for (const f of listeners) f(new MessageEvent('message', { data })); await new Promise(r => setTimeout(r, 0)); }),
+            done: () => { delete (navigator as unknown as Record<string, unknown>).serviceWorker; delete w.PushManager; delete w.Notification; },
+        };
+    }
+
+    it("the push worker's notification of carol's DM tapped: the worker focuses the window, then posts puca-nav: #general is not read; carol's DM is", async () => {
+        const worker = withPushWorker();
+        try {
+            await awayWhileBobWrites();
+            h.focused = true;
+            await onWindow(new Event('focus')); // sw.js openTarget: await win.focus()
+            await worker.post({ type: 'puca-nav', nav: 'dm:d1' });
+            await wait(30);
+            carolOpened();
+            await pastReturn();
+            expect(read()).toEqual(CAROL_TOLD);
+        } finally { worker.done(); }
+    }, LONG);
+
+    it("CONTROL: the push worker's notification of #general tapped: #general is read and told", async () => {
+        const worker = withPushWorker();
+        try {
+            await awayWhileBobWrites();
+            h.focused = true;
+            await onWindow(new Event('focus'));
+            await worker.post({ type: 'puca-nav', nav: 'channel:s1:10' });
+            await pastReturn();
+            expect(read()).toEqual(READ_GENERAL);
+        } finally { worker.done(); }
+    }, LONG);
 });

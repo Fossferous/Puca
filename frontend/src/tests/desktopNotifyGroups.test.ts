@@ -71,6 +71,7 @@ vi.mock('@tauri-apps/plugin-notification', () => ({
 
 const notify = await import('../api/desktopNotify');
 const { consumePendingNav } = await import('../api/mobileApp');
+const clicks = await import('../api/notificationClicks');
 // Loaded once here: several first dynamic imports of a mocked module in
 // flight at once can be handed the real one (seen with five at once).
 await import('@tauri-apps/plugin-notification');
@@ -691,6 +692,46 @@ describe('the web app', () => {
         channelMessage('alice', 'a');
         channelMessage('bob', 'b');
         expect(FakeNotification.made.map(n => n.tag)).toEqual(['alice sent a message', 'bob sent a message']);
+    });
+});
+
+// The review of b6403163: a click brings the window up before it opens its
+// conversation, and coming back read the conversation left open. Each door a
+// click comes through here says what the window is coming up for
+// (api/notificationClicks.ts), which the reader asks (conversationReads.ts).
+describe('a click says what the window it brings up is for', () => {
+    it("the desktop app's toast, through the shell's own event: its conversation; the reminder's: none", async () => {
+        channelMessage('alice', 'a', 7);
+        await settle();
+        clicks.resetNotificationClicks();
+        env.toastClick!({ payload: 'chan:s1:7' });
+        expect(clicks.lastNotificationClick()).toMatchObject({ conversation: 'chan:s1:7', server: 's1' });
+        env.toastClick!({ payload: 'join:s2' });
+        expect(clicks.lastNotificationClick()).toMatchObject({ conversation: null, server: 's2' });
+        env.toastClick!({ payload: 'tasks-due' });
+        expect(clicks.lastNotificationClick()).toMatchObject({ conversation: null, server: null });
+        consumePendingNav();
+    });
+
+    it("the web app's Notification: its conversation, said before it raises the window, grouped or not; its reminder: none", () => {
+        env.tauri = false;
+        FakeNotification.reset();
+        (globalThis as { Notification?: unknown }).Notification = FakeNotification;
+        const atFocus: (string | null | undefined)[] = [];
+        vi.spyOn(window, 'focus').mockImplementation(() => { atFocus.push(clicks.lastNotificationClick()?.conversation); });
+        clicks.resetNotificationClicks();
+        channelMessage('alice', 'a', 7);
+        FakeNotification.list.get('chan:s1:7')!.onclick!();
+        expect(atFocus).toEqual(['chan:s1:7']);
+        env.settings = { groupNotifications: false };
+        clicks.resetNotificationClicks();
+        channelMessage('bob', 'b', 8);
+        FakeNotification.list.get('bob sent a message')!.onclick!();
+        expect(atFocus).toEqual(['chan:s1:7', 'chan:s1:8']);
+        notify.notifyTasksDue(1, [{ id: 5, mark: 'a' }]);
+        FakeNotification.list.get('tasks-due')!.onclick!();
+        expect(clicks.lastNotificationClick()).toMatchObject({ conversation: null, server: null });
+        consumePendingNav();
     });
 });
 

@@ -15,7 +15,9 @@
   last minute (a click, a key, the wheel or a touch in it, or bringing it to
   the front; a pointer passing over it, or using another monitor, does not
   count). So a conversation left open on a PC nobody is at takes nothing off
-  your phone; it counts when you come back and use the window. When Púca's
+  your phone; it counts when you come back and use the window. Coming back
+  by clicking another conversation's notification does not count the one you
+  had open: the one you clicked is read when it opens. When Púca's
   connection drops and comes back, nothing read before it counts for what
   arrived meanwhile: the conversation is read again once that is on screen.
   In the web app with **Notifications while Púca is closed**, a notification
@@ -37,6 +39,8 @@
   messages arriving while Settings or another dialog, a picture opened full
   size, a video in full screen, the Friends or Tasks dashboard, My Devices,
   or on a phone the channel list covered the chat, or while Púca sat open on
-  a desk nobody was at. A channel's unread count now goes by the same rule as
+  a desk nobody was at, and coming back to Púca by clicking the notification
+  of another conversation marked the channel left open as read before the
+  clicked one opened. A channel's unread count now goes by the same rule as
   reading on another device, and scrolling down to new messages, or closing
   what covered them, marks them read. It comes with the update.

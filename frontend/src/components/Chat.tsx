@@ -787,6 +787,10 @@ export function Chat({ onLogout }: ChatProps) {
     /** The open conversation as its notification key names it (set with the two
      *  above, on every switch): what a read mark here is for. */
     const openConversationRef = useRef<OpenConversation | null>(null);
+    /** A DM whose history arrived before its switch was drawn (its key): read
+     *  once it is the open conversation, by the layout effect that sets
+     *  openConversationRef, never as whatever was open before it. */
+    const dmReadOnOpenRef = useRef<string | null>(null);
     /** When this device has read the open conversation (api/conversationReads.ts):
      *  the one rule its read mark, its badge and what the account's other devices
      *  are told all follow. Started with the session (below). */
@@ -3659,9 +3663,11 @@ export function Chat({ onLogout }: ChatProps) {
     // latch for "something arrived while you were away". Also cleared on
     // unmount (logout) so a signed-out app never keeps a stale badge.
     //
-    // Coming back to the open conversation, pinned at the bottom, reads it:
-    // whatever arrived while away is on screen now (api/conversationReads.ts,
-    // 'returned'). Scrolled-up readers and a covered chat keep their unread
+    // Coming back to the open conversation, pinned at the bottom, reads it a
+    // moment later: whatever arrived while away is on screen now
+    // (api/conversationReads.ts, `returned`). Not when a click on another
+    // conversation's notification brought the window up (that one is read when
+    // it opens), and scrolled-up readers and a covered chat keep their unread
     // state. The conversation comes via refs so this effect keeps its one-shot
     // [] deps. Sees the conversation on screen (the effect below keeps it
     // current).
@@ -3678,8 +3684,9 @@ export function Chat({ onLogout }: ChatProps) {
             seeOnScreenRef.current();
             endConversationBursts();
             // Message list on screen AND pinned at the bottom: read, and the
-            // account's other devices told.
-            readerRef.current?.read('returned');
+            // account's other devices told, unless the window came up for
+            // another conversation's notification.
+            readerRef.current?.returned();
         };
         const onVisibility = () => {
             if (document.visibilityState === 'visible' && document.hasFocus()) clear();
@@ -3761,6 +3768,12 @@ export function Chat({ onLogout }: ChatProps) {
             : openChannelIdForReads !== null
                 ? { key: channelGroupKey(openChannelServerForReads ?? '', openChannelIdForReads), channelId: openChannelIdForReads }
                 : null;
+        // A DM's history that came before this switch was drawn is read now
+        // that it is the open one (openDMConversation); any other switch
+        // forgets it.
+        const waiting = dmReadOnOpenRef.current;
+        dmReadOnOpenRef.current = null;
+        if (waiting !== null && openConversationRef.current?.key === waiting) readerRef.current?.read('opened');
     }, [openDmIdForReads, openChannelIdForReads, openChannelServerForReads]);
 
     // Sticky auto-scroll. Reacts ONLY to a genuinely new tail message:
@@ -4446,6 +4459,7 @@ export function Chat({ onLogout }: ChatProps) {
         // Staleness guard: on a fast A→B switch, A's slower fetch must not
         // land its messages under B's header.
         openDMFetchRef.current = conversation.id;
+        dmReadOnOpenRef.current = null;
         // Vouch for this account's DM signing key to the other side (once per
         // conversation per run) — what lets THEM send us v4 (dmKeys.ts).
         void ensureSignAttestation(conversation.id, conversation.other_user_id);
@@ -4456,8 +4470,14 @@ export function Chat({ onLogout }: ChatProps) {
                 setDmMessages(msgs);
                 // Read, by the read rule (api/conversationReads.ts), as a
                 // channel's history load is: the account's other devices
-                // take its notification away.
-                readerRef.current?.read('opened');
+                // take its notification away. Only as THIS conversation: the
+                // switch to it is not drawn yet when it was asked for outside
+                // React (a notification's click, an Android tap) and the
+                // history came first, and the reader would read the one
+                // before it, so it is read once the switch lands.
+                const key = dmGroupKey(conversation.id);
+                if (openConversationRef.current?.key === key) readerRef.current?.read('opened');
+                else dmReadOnOpenRef.current = key;
             })
             .catch(err => console.error('Failed to load DM messages:', err));
     };

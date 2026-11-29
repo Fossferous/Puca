@@ -74,6 +74,7 @@ const reads = await import('../api/conversationReads');
 const re = await import('../api/readElsewhere');
 const notify = await import('../api/desktopNotify');
 const embed = await import('../api/embedHost');
+const clicks = await import('../api/notificationClicks');
 type OpenConversation = import('../api/conversationReads').OpenConversation;
 
 const DM: OpenConversation = { key: 'dm:conv-1', channelId: null };
@@ -118,6 +119,8 @@ function channelArrives(id: string) {
     reader!.arrived('chan:srv-1:42');
 }
 const settle = () => vi.advanceTimersByTimeAsync(reads.ARRIVAL_SETTLE_MS);
+/** The window back in front, and the moment it is read after (RETURN_SETTLE_MS). */
+const settleReturn = () => vi.advanceTimersByTimeAsync(reads.RETURN_SETTLE_MS);
 const key = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
 const press = () => window.dispatchEvent(new Event('pointerdown'));
 const fireShell = (name: string, payload?: unknown) => { for (const f of env.shell.get(name) ?? []) f({ payload }); };
@@ -142,6 +145,7 @@ beforeEach(() => {
     chat.atBottom = true;
     chat.marks = [];
     notify.resetConversationNotificationsForTests();
+    clicks.resetNotificationClicks();
     re.resetReadElsewhere();
     stopListening = re.startReadElsewhere(fakeSocket, () => { });
 });
@@ -172,7 +176,9 @@ describe('a real read is read here and told', () => {
         expect(outcome()).toEqual({ marks: ['dm:conv-1', 'chan:srv-1:42'], sent: [fixture.seen_dm, fixture.seen_channel] });
         // Read again with nothing new: Chat marks it (its cursor), nobody is
         // told again; something new, and the next read is news.
-        reader!.read('returned');
+        reader!.returned();
+        await settleReturn();
+        expect(chat.marks).toHaveLength(3);
         expect(env.sent).toHaveLength(2);
         channelArrives('m1');
         await settle();
@@ -194,11 +200,13 @@ describe('a real read is read here and told', () => {
         start();
         expect(reader!.read('opened')).toBe(false);
         expect(outcome()).toEqual(nothing);
-        // An hour on, the window brought up: read then.
+        // An hour on, the window brought up: read a moment later.
         vi.advanceTimersByTime(3_600_000);
         env.visibility = 'visible';
         env.foreground = true;
-        expect(reader!.read('returned')).toBe(true);
+        reader!.returned();
+        expect(outcome()).toEqual(nothing);
+        await settleReturn();
         expect(outcome()).toEqual({ marks: ['dm:conv-1'], sent: [fixture.seen_dm] });
     });
 });
@@ -281,11 +289,13 @@ describe('what is not a read here sends nothing', () => {
         dmArrives('d1');
         await settle();
         expect(reader!.read('opened')).toBe(false);
-        expect(reader!.read('returned')).toBe(false);
+        reader!.returned();
+        await settleReturn();
         expect(outcome()).toEqual(nothing);
         // CONTROL: shown again, the window in front.
         env.visibility = 'visible';
-        expect(reader!.read('returned')).toBe(true);
+        reader!.returned();
+        await settleReturn();
         expect(outcome()).toEqual({ marks: ['dm:conv-1'], sent: [fixture.seen_dm] });
     });
 
@@ -299,7 +309,8 @@ describe('what is not a read here sends nothing', () => {
         vi.advanceTimersByTime(5_000);
         dmArrives('d1');
         await settle();
-        expect(reader!.read('returned')).toBe(false);
+        reader!.returned();
+        await settleReturn();
         expect(outcome()).toEqual(nothing);
         // Unlocked: somebody is at the PC, not yet at this conversation.
         fireShell(reads.UNLOCK_EVENT);
@@ -364,6 +375,7 @@ describe('what is not a read here sends nothing', () => {
         await flush();
         vi.advanceTimersByTime(120_000);
         dmArrives('d1');
+        reader!.returned();
         reader!.stop();
         await settle();
         press();
@@ -372,6 +384,112 @@ describe('what is not a read here sends nothing', () => {
         expect(outcome()).toEqual(nothing);
         expect(vi.getTimerCount()).toBe(0);
         expect([...env.shell.values()].flat()).toEqual([]);
+    });
+});
+
+// The review of b6403163: the window back in front read the conversation left
+// open even when a click on ANOTHER conversation's notification had brought it
+// up. Every click raises the window before it opens its conversation, and the
+// page may hear which one only after the window's focus (toasts.rs raises the
+// window, then emits toast-activated; the worker focuses it, then posts
+// puca-nav), so what the open one held, never in front of anybody, was read
+// and taken off the account's other devices.
+describe('the window brought up by a notification for something else reads nothing of the one left open', () => {
+    const OTHER_DM_SEEN = { type: 'ConversationSeen', payload: { conversation_id: 'conv-2' } };
+    /** Two minutes away, the window behind another; a message arrives in the
+     *  open conversation (`conv`) and is unread here. Back in front after. */
+    async function away(conv: OpenConversation = DM) {
+        chat.open = conv;
+        start();
+        vi.advanceTimersByTime(120_000);
+        env.foreground = false;
+        if (conv === CHANNEL) channelArrives('m1'); else dmArrives('d1');
+        await settle();
+        expect(outcome()).toEqual(nothing);
+        env.foreground = true;
+    }
+
+    it("the window first, then the page told it was another DM's toast (the desktop app; the web app's worker), that DM still on its way: nothing; a key with this one on screen: read", async () => {
+        await away();
+        reader!.returned();
+        vi.advanceTimersByTime(40);
+        notify.activateConversation('dm:conv-2');
+        await settleReturn();
+        expect(outcome()).toEqual(nothing);
+        expect(reader!.caughtUp()).toBe(false);
+        // CONTROL: the person then uses the window with it still on screen.
+        key();
+        expect(outcome()).toEqual({ marks: ['dm:conv-1'], sent: [fixture.seen_dm] });
+    });
+
+    it("the click first, then the window (the page's own Notification): nothing", async () => {
+        await away();
+        notify.activateConversation('dm:conv-2');
+        vi.advanceTimersByTime(40);
+        reader!.returned();
+        await settleReturn();
+        expect(outcome()).toEqual(nothing);
+    });
+
+    it('the clicked DM opened meanwhile: only it is read, at its own opening, the person counted from the return', async () => {
+        await away();
+        reader!.returned();
+        notify.activateConversation('dm:conv-2');
+        chat.open = OTHER_DM;
+        expect(reader!.read('opened')).toBe(true);
+        await settleReturn();
+        expect(outcome()).toEqual({ marks: ['dm:conv-2'], sent: [OTHER_DM_SEEN] });
+    });
+
+    it("a tap carrying a target (the worker's, the Android app's): another server's, Reminders, Friends: nothing", async () => {
+        await away(CHANNEL);
+        for (const nav of ['server:srv-2', 'reminders', 'friends', 'channel:srv-1:43', 'dm:conv-2']) {
+            reader!.returned();
+            clicks.noteNotificationTap(nav);
+            await settleReturn();
+            expect(outcome(), nav).toEqual(nothing);
+        }
+        // The task reminder's own toast, through the desktop app's door.
+        reader!.returned();
+        notify.activateConversation('tasks-due');
+        await settleReturn();
+        expect(outcome()).toEqual(nothing);
+    });
+
+    it("CONTROLS: a click for this very conversation, and one about this channel's whole server (a join, the worker's per-server notification): read", async () => {
+        await away(CHANNEL);
+        reader!.returned();
+        notify.activateConversation('chan:srv-1:42');
+        await settleReturn();
+        expect(outcome()).toEqual({ marks: ['chan:srv-1:42'], sent: [fixture.seen_channel] });
+        for (const click of [() => clicks.noteNotificationTap('server:srv-1'), () => notify.activateConversation('join:srv-1')]) {
+            channelArrives(`m${Math.random()}`);
+            env.foreground = false;
+            await settle();
+            env.foreground = true;
+            reader!.returned();
+            click();
+            await settleReturn();
+        }
+        expect(chat.marks).toEqual(['chan:srv-1:42', 'chan:srv-1:42', 'chan:srv-1:42']);
+        expect(env.sent).toEqual([fixture.seen_channel, fixture.seen_channel, fixture.seen_channel]);
+    });
+
+    it('CONTROL: a click long before the return says nothing about it: read', async () => {
+        await away();
+        notify.activateConversation('dm:conv-2');
+        vi.advanceTimersByTime(reads.RETURN_SETTLE_MS + 1);
+        reader!.returned();
+        await settleReturn();
+        expect(outcome()).toEqual({ marks: ['dm:conv-1'], sent: [fixture.seen_dm] });
+    });
+
+    it('POSITIVE CONTROL: back in front by itself (the taskbar, Alt+Tab): read a moment later, and told', async () => {
+        await away();
+        reader!.returned();
+        expect(outcome()).toEqual(nothing);
+        await settleReturn();
+        expect(outcome()).toEqual({ marks: ['dm:conv-1'], sent: [fixture.seen_dm] });
     });
 });
 

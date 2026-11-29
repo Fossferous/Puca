@@ -304,12 +304,16 @@ describe('Notes over the chat: the conversation under it is not on screen', () =
         await openGeneral();
         await click(railNotes());
         await act(async () => { window.dispatchEvent(new Event('focus')); });
+        // Past the moment the window back in front reads it
+        // (conversationReads.ts RETURN_SETTLE_MS, the same 1.5 s).
+        await pastDebounce();
         expect(h.markRead).toEqual([]);
     });
 
     it('POSITIVE CONTROL: coming back to the window with the channel on screen marks it read', async () => {
         await openGeneral();
         await act(async () => { window.dispatchEvent(new Event('focus')); });
+        await pastDebounce();
         expect(h.markRead).toEqual([10]);
     });
 

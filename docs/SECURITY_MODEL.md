@@ -782,7 +782,13 @@ other devices about a read it would not count itself.
   system's idle time, not input on another monitor, not a cursor crossing the window,
   and no focus kept from before you left. It is decided when the conversation opens,
   the window comes back, you send, or a message arrives, and a refused one at your next
-  click, key, scroll or touch in Púca. The page's own focus is not trusted where the app
+  click, key, scroll or touch in Púca. The window coming back reads what it shows a
+  moment later (1.5 s), and not at all when what brought it up was a click on a
+  notification for something else: every notification raises the window before it opens
+  its conversation, and the page may hear which one it was only after the window is in
+  front (`frontend/src/api/notificationClicks.ts`), so the conversation left open would
+  otherwise be read, and taken off your other devices, without ever being in front of
+  you. The clicked one is read when it opens. The page's own focus is not trusted where the app
   runs inside another program that hides it (Púca for Steam Deck keeps it in a hidden
   Steam browser view, which reports focus all the time): there the host's answer to "is
   Púca on screen?" decides (docs/EMBEDDING.md, `isForeground`), so a game in front of you
