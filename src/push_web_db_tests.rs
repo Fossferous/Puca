@@ -934,3 +934,51 @@ async fn the_worker_is_told_only_of_what_the_member_still_sees() {
     want.sort();
     assert_eq!(tags, want, "only the channel nothing happened to, and the friend's DM: {v}");
 }
+
+/// Read on another device (src/read_elsewhere.rs): a DM the worker showed is
+/// read on the desktop, and the worker woken by the next push is told so in
+/// `read`, beside what is new, and the read DM is not shown again. Through the
+/// real dispatch (the desktop's `ConversationSeen`) and the real route.
+#[tokio::test]
+async fn a_dm_read_on_another_device_reaches_the_next_wake_as_read() {
+    let Some((pool, state, _rec)) = setup().await else { return };
+    let me = signed_in(&pool, "re_me").await;
+    let alice = signed_in(&pool, "re_alice").await;
+    may_dm(&pool, &me, &alice).await;
+    let (conv,): (String,) = sqlx::query_as("SELECT id FROM dm_conversations WHERE user1_id = $1 AND user2_id = $2")
+        .bind(me.sub)
+        .bind(alice.sub)
+        .fetch_one(&pool)
+        .await
+        .expect("their conversation");
+    let (id, secret) = subscribe(&state, &me, &endpoint(), GatesBody::default()).await;
+
+    state.web_push_record(me.sub, dm_from(&alice, &conv));
+    let (_, first) = pending(&state, id, &secret).await;
+    assert_eq!(first["items"][0]["tag"], format!("dm:{conv}"), "shown: {first}");
+    assert_eq!(first["read"], serde_json::json!([]));
+
+    // The desktop (another session of the account) has it in front of the person.
+    let desk_sid = new_session(&pool, me.sub).await;
+    let desk = connect(&state, &me, &desk_sid);
+    let seen = serde_json::json!({ "type": "ConversationSeen", "payload": { "conversation_id": conv } }).to_string();
+    let mut joined = std::collections::HashSet::new();
+    assert_eq!(crate::ws::handle_message(&state, me.sub, desk, &me.username, &seen, &mut joined, "").await, Ok(()));
+
+    // Then something new, in another conversation.
+    state.web_push_record(me.sub, dm_from(&alice, "conv-other"));
+    let (status, v) = pending(&state, id, &secret).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["items"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["items"][0]["tag"], "dm:conv-other");
+    assert_eq!(v["read"], serde_json::json!([{ "tag": format!("dm:{conv}") }]), "ids only");
+    assert!(!v.to_string().contains("CIPHERTEXT"));
+
+    // CONTROL: told once; the next wake hears of neither again.
+    let (_, again) = pending(&state, id, &secret).await;
+    assert_eq!(again["items"], serde_json::json!([]));
+    assert_eq!(again["read"], serde_json::json!([]));
+
+    drop_user(&pool, &me).await;
+    drop_user(&pool, &alice).await;
+}

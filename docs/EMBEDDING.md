@@ -134,13 +134,26 @@ host.
 - When the person taps it, call `pucaEmbed.activateNotification(id)`. The
   app then does what clicking the browser's notification would have done
   (for a channel message, open that channel). This works once; only the 20
-  most recent notifications are kept.
+  most recent notifications are kept. Call it as you bring the app's view to
+  the front, within a second either way: for a notification the app acts on
+  (a channel message's), it then knows which conversation the person tapped
+  (docs/SECURITY_MODEL.md, *Read on another device*). Unlike the desktop and
+  web apps, the page hears no focus or visibility change when the host's view
+  comes up, so a message that arrives in the conversation left open while the
+  tapped channel is still being fetched can still count as read there (not
+  yet closed). A notification the app does not act on (a DM's, a join's)
+  opens nothing, so the view shows what was open, which counts as it would
+  with no tap.
 
 ### `isForeground() → boolean`
 
 This answers "is the app on screen?" when deciding whether a notification is
 due. A hidden Steam browser view reports `document.hasFocus()` as true all
-the time, which alone would hold every notification back. A host that cannot
+the time, which alone would hold every notification back. It also decides
+whether the open conversation can count as read: while the host answers
+false, nothing is marked read there and nothing is reported to the account's
+other devices as read (docs/SECURITY_MODEL.md, *Read on another device*), so a
+game in front of the person takes nothing off their phone. A host that cannot
 answer (missing, or throwing) falls back to the page's own focus.
 
 ### `idleSeconds() → number | null` (may return a Promise)
@@ -148,7 +161,9 @@ answer (missing, or throwing) falls back to the page's own focus.
 This answers "how many seconds since the person last used the device?" for
 input the page itself never receives. Two things use it where the desktop app
 uses the system's idle time: the move to the AFK channel, and the person's
-idle and away status (the presence others see). Rules:
+idle and away status (the presence others see). Whether a conversation counts
+as read does not ask it: that needs input inside the page itself
+(docs/SECURITY_MODEL.md, *Read on another device*). Rules:
 
 - **Who is idle.** By Discord's rules: someone who has neither spoken nor
   touched anything for the server's AFK time is moved. Someone playing a game

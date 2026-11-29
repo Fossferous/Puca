@@ -91,6 +91,7 @@ import { phonePanelQuery } from '../utils/phonePanel';
 import { isTouchDevice } from './settingsModal.utils';
 import { buildVoiceStatus, parseVoiceStatus } from '../utils/voiceStatus';
 import { useBackClose } from '../hooks/useBackClose';
+import { useCoversChat } from './chatCover';
 import { LockIcon, LockOpenIcon } from './Icons';
 import { onArmedChange as onClipArmedChange, disarm as disarmClipBuffer, getReplayState } from '../api/clips/replayBuffer';
 import { DeclaredParticipants } from '../api/clips/clipParticipants';
@@ -399,6 +400,9 @@ export function VoicePanel({ roomId, channelName, currentUserId, currentUsername
     // Android's BACK leaves the camera's full-screen self-view (its Exit
     // Fullscreen) instead of sending the app away with it still up.
     useBackClose(() => setIsFullscreen(false), isCameraOn && isFullscreen);
+    // The camera's full screen is over the whole window, the chat's messages
+    // with it (chatCover.ts).
+    useCoversChat(isCameraOn && isFullscreen);
     const pipRef = useRef<HTMLDivElement>(null);
     // The camera this device has on, and the camera menu (api/rtc/cameraChoice.ts).
     const ownCamera = useLocalCamera();

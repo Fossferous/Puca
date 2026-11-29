@@ -51,6 +51,7 @@ import {
 } from './imageZoom';
 import './ImageLightbox.css';
 import { useBackClose } from '../hooks/useBackClose';
+import { useCoversChat } from './chatCover';
 
 interface ImageLightboxProps {
     url: string;
@@ -100,6 +101,10 @@ export function ImageLightbox({ url, name, onClose, encRef, saveFolder }: ImageL
     useEffect(() => { tRef.current = t; }, [t]);
 
     const surfaceRef = useRef<HTMLDivElement>(null);
+    // Over the whole window, the chat's messages with it (chatCover.ts): a
+    // message arriving behind the picture is not read. Not from a sticky
+    // note's own window.
+    useCoversChat(true, surfaceRef);
     const imgRef = useRef<HTMLImageElement>(null);
     /** Live contacts, by pointerId, at their LAST seen surface position. */
     const pointers = useRef<Map<number, { x: number; y: number }>>(new Map());

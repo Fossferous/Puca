@@ -34,7 +34,15 @@
 //  - a sign-out closes what the worker showed (api/webPushLocal.ts
 //    closeWorkerNotifications, the real module), from Púca's page and from
 //    Púca Notes' page, which another worker controls (CONTROL: that worker
-//    holds none of them).
+//    holds none of them);
+//  - read on another device (6c, src/read_elsewhere.rs): the wake's `read`
+//    (what the account's other devices marked read since) closes what the
+//    worker showed BEFORE it shows anything new, a server's only once every
+//    channel it stands for is read, adding up across wakes and the page's
+//    own closer in the shared IndexedDB record; one the server named only
+//    because the push had to show something goes at the next wake (CONTROLS:
+//    an unread channel's stays, a read of something nothing showed closes
+//    nothing).
 //
 // THE PAGE'S HALF (api/webPushAway.ts, the backgrounded phone): the real
 // module, bundled, in a page this worker controls, on a REAL WebSocket to a
@@ -172,7 +180,7 @@ const app = await listen((req, res) => {
 });
 
 // The user's own server, on ANOTHER origin, as in production.
-const apiState = { mode: 'ok', seen: [] };
+const apiState = { mode: 'ok', seen: [], answer: null };
 const api = await listen((req, res) => {
     const cors = {
         'Access-Control-Allow-Origin': app.origin,
@@ -188,7 +196,7 @@ const api = await listen((req, res) => {
         if (apiState.mode === 'down') { res.writeHead(503, cors); return res.end('down'); }
         if (apiState.mode === 'gone') { res.writeHead(410, cors); return res.end('gone'); }
         res.writeHead(200, { ...cors, 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
+        res.end(JSON.stringify(apiState.answer ?? {
             items: [{ tag: 'dm:conv-1', title: 'alice sent you a message', body: 'New message', nav: 'dm:conv-1' }],
         }));
     });
@@ -296,10 +304,19 @@ const shown = () => page.evaluate(async () => {
     const r = await navigator.serviceWorker.getRegistration('/');
     return (await r.getNotifications()).map((n) => ({ title: n.title, body: n.body, tag: n.tag, nav: n.data?.nav ?? null }));
 });
+// Settles only once Chromium has taken them down: close() returns before it
+// has, and a close still on its way can take the NEXT notification with the
+// same tag with it (the generic one, two sections apart, went that way).
 const closeAll = () => page.evaluate(async () => {
     for (const s of ['/', '/notes/']) {
         const r = await navigator.serviceWorker.getRegistration(s);
         for (const n of await r.getNotifications()) n.close();
+    }
+    for (let i = 0; i < 50; i++) {
+        let left = 0;
+        for (const s of ['/', '/notes/']) left += (await (await navigator.serviceWorker.getRegistration(s)).getNotifications()).length;
+        if (left === 0) break;
+        await new Promise((r) => setTimeout(r, 50));
     }
 });
 async function waitShown(n) {
@@ -356,7 +373,7 @@ await writeConfig(null);
 const before = apiState.seen.length;
 await wake();
 got = await waitShown(1);
-ck(got.length === 1 && got[0].body === 'New activity in Púca', 'no config shows the generic notification');
+ck(got.length === 1 && got[0].body === 'New activity in Púca', 'no config shows the generic notification', JSON.stringify(got));
 ck(apiState.seen.length === before, 'and asks nobody');
 await closeAll();
 
@@ -424,6 +441,212 @@ for (const [who, p] of [['Púca’s page', page], ['Púca Notes’ page', notesP
     ck(left.length === 0, `${who}: its sign-out closes it`, JSON.stringify(left));
     await closeAll();
 }
+
+// 6c. Read on another device (src/read_elsewhere.rs). A read is never pushed
+// (a push must show a notification), so the worker hears of one at its next
+// wake: the answer's `read` names what the account's other devices marked
+// read since (api/conversationReads.ts: the rule their own read marks follow),
+// and the REAL worker closes those notifications BEFORE
+// it shows what is new; a server's (one per server) only if every channel it
+// stands for was read, which it now records in the notification's data. Then
+// the page's own closer (api/webPushLocal.ts closeWorkerNotificationsFor, what
+// a ConversationRead frame, or this page having the conversation on screen,
+// runs when the page is up) closes the
+// rest by tag through Chromium's real getNotifications. A server's read one
+// channel at a time adds up, at the worker's wake and on the page, in the
+// record both keep in the real IndexedDB (two reads at once included), and one
+// the server names only because the push had to show something
+// (`already_read`) goes at the next wake, and a new message replacing it
+// stands for its own channels alone. CONTROLS: a server's notification
+// with an unread channel stays, a read of a conversation nothing showed, or
+// of a channel a server's does not stand for, closes nothing, and an unread
+// one stays at the next wake.
+const shownFull = () => page.evaluate(async () => {
+    const r = await navigator.serviceWorker.getRegistration('/');
+    return (await r.getNotifications()).map((n) => ({ tag: n.tag, data: n.data ?? null })).sort((a, b) => a.tag.localeCompare(b.tag));
+});
+await writeConfig(CFG);
+apiState.mode = 'ok';
+apiState.answer = {
+    items: [
+        { tag: 'dm:conv-1', title: 'alice sent you a message', body: 'New message', nav: 'dm:conv-1' },
+        { tag: 'chan:srv-1', title: 'bob sent a message', body: 'New message', nav: 'server:srv-1', channels: [7] },
+        { tag: 'chan:srv-3', title: 'carol sent a message', body: 'New message', nav: 'server:srv-3', channels: [7, 8] },
+    ],
+};
+await wake();
+let up = await waitShown(3);
+let full = await shownFull();
+ck(up.length === 3, 'read elsewhere: the first wake shows a DM and two servers', JSON.stringify(up));
+ck(JSON.stringify(full.find((n) => n.tag === 'chan:srv-3')?.data) === JSON.stringify({ nav: 'server:srv-3', channels: [7, 8] }),
+    "read elsewhere: a server's notification records the channels it stands for, through Chromium's own data", JSON.stringify(full));
+apiState.answer = {
+    items: [{ tag: 'dm:conv-2', title: 'dave sent you a message', body: 'New message', nav: 'dm:conv-2' }],
+    read: [{ tag: 'dm:conv-1' }, { tag: 'chan:srv-1', channels: [7] }, { tag: 'chan:srv-3', channels: [7] }, { tag: 'dm:conv-9' }],
+};
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if (full.some((n) => n.tag === 'dm:conv-2')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+await new Promise((r) => setTimeout(r, 300));
+full = await shownFull();
+const tagsNow = full.map((n) => n.tag).join(' ');
+ck(!full.some((n) => n.tag === 'dm:conv-1'), 'read elsewhere: the next wake closes the DM read on another device', tagsNow);
+ck(!full.some((n) => n.tag === 'chan:srv-1'), "read elsewhere: and the server's notification whose one channel was read", tagsNow);
+ck(full.some((n) => n.tag === 'chan:srv-3'), "CONTROL read elsewhere: a server's notification with a channel still unread (8) stays", tagsNow);
+ck(full.some((n) => n.tag === 'dm:conv-2'), 'read elsewhere: and what is new is shown', tagsNow);
+// The page's closer, as a ConversationRead frame (or this page seeing the
+// conversation) runs it.
+const READ_CLOSE_BUNDLE = (await build({
+    stdin: {
+        contents: "import { closeWorkerNotificationsFor } from './api/webPushLocal';\n(window as unknown as Record<string, unknown>).__closeRead = closeWorkerNotificationsFor;\n",
+        resolveDir: join(here, '..', 'src'), loader: 'ts', sourcefile: 'close-read-rig.ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    logLevel: 'error',
+})).outputFiles[0].text;
+await page.evaluate(READ_CLOSE_BUNDLE);
+// What the worker and the page keep of a server's notification read so far,
+// in the REAL IndexedDB they share (api/webPushLocal.ts WORKER_READS_KEY).
+const readRecord = () => page.evaluate(() => new Promise((resolve) => {
+    const req = indexedDB.open('puca-push', 1);
+    req.onsuccess = () => {
+        const db = req.result;
+        const get = db.transaction('cfg', 'readonly').objectStore('cfg').get('reads');
+        get.onsuccess = () => { db.close(); resolve(get.result ?? null); };
+        get.onerror = () => { db.close(); resolve('error'); };
+    };
+    req.onerror = () => resolve('error');
+}));
+ck(JSON.stringify(await readRecord()) === JSON.stringify({ 'chan:srv-3': [7] }),
+    'read elsewhere: the wake kept what it read of the server it left up (7 of 7 and 8)', JSON.stringify(await readRecord()));
+const none = await page.evaluate(() => window.__closeRead({ tag: 'dm:conv-9' }));
+const other = await page.evaluate(() => window.__closeRead({ tag: 'chan:srv-3', channels: [9] }));
+ck(none === 0 && other === 0 && (await shownFull()).length === 2,
+    'CONTROL read elsewhere, the page: a read of nothing shown, or of a channel the server notification does not stand for, closes nothing', `${none}, ${other}`);
+// Its other channel read on this page: 7 at the wake and 8 here are all of it.
+const rest = await page.evaluate(() => window.__closeRead({ tag: 'chan:srv-3', channels: [8] }));
+const dmClosed = await page.evaluate(() => window.__closeRead({ tag: 'dm:conv-2' }));
+ck(rest === 1 && dmClosed === 1 && (await shownFull()).length === 0,
+    "read elsewhere, the page: a server's read one channel at the worker's wake and the other on the page closes, and a DM by tag", `${rest}, ${dmClosed}`);
+ck((await readRecord()) === null, 'read elsewhere: and what was kept of it goes with it', JSON.stringify(await readRecord()));
+// Two of its channels read at the same moment on the page: the record is
+// changed in one transaction each, which the real IndexedDB runs one after
+// the other, so neither read is lost (CONTROL: two reads that leave one of
+// its channels unread close nothing).
+apiState.answer = {
+    items: [
+        { tag: 'chan:srv-4', title: 'bob sent a message', body: 'New message', nav: 'server:srv-4', channels: [7, 8] },
+        { tag: 'chan:srv-5', title: 'bob sent a message', body: 'New message', nav: 'server:srv-5', channels: [7, 8] },
+    ],
+};
+await wake();
+up = await waitShown(2);
+const together = await page.evaluate(() => Promise.all([
+    window.__closeRead({ tag: 'chan:srv-4', channels: [7] }),
+    window.__closeRead({ tag: 'chan:srv-4', channels: [8] }),
+    window.__closeRead({ tag: 'chan:srv-5', channels: [7] }),
+    window.__closeRead({ tag: 'chan:srv-5', channels: [9] }),
+]));
+full = await shownFull();
+ck(!full.some((n) => n.tag === 'chan:srv-4') && full.some((n) => n.tag === 'chan:srv-5'),
+    'read elsewhere, the page: two reads at the same moment add up (CONTROL: 7 and 9 of 7 and 8 leave it up)', `${JSON.stringify(together)} ${full.map((n) => n.tag).join(' ')}`);
+await closeAll();
+// One the server names only because the push has promised a notification
+// (all of it read on another device before the worker asked): the worker
+// marks it, and the next wake closes it (CONTROL: an unread one stays).
+apiState.answer = { items: [{ tag: 'dm:conv-5', title: 'alice sent you a message', body: 'New message', nav: 'dm:conv-5', already_read: true }], read: [{ tag: 'dm:conv-5' }] };
+await wake();
+up = await waitShown(1);
+full = await shownFull();
+ck(full.length === 1 && full[0].tag === 'dm:conv-5' && full[0].data?.seen === true,
+    'read elsewhere: one shown only because the push had to show something is marked so', JSON.stringify(full));
+apiState.answer = { items: [{ tag: 'dm:conv-6', title: 'dave sent you a message', body: 'New message', nav: 'dm:conv-6' }] };
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if (full.some((n) => n.tag === 'dm:conv-6') && !full.some((n) => n.tag === 'dm:conv-5')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+ck(full.map((n) => n.tag).join(' ') === 'dm:conv-6', 'read elsewhere: and the next wake closes it, with nothing new read', full.map((n) => n.tag).join(' '));
+apiState.answer = { items: [{ tag: 'dm:conv-7', title: 'erin sent you a message', body: 'New message', nav: 'dm:conv-7' }] };
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if (full.some((n) => n.tag === 'dm:conv-7')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+await new Promise((r) => setTimeout(r, 300));
+full = await shownFull();
+ck(full.map((n) => n.tag).join(' ') === 'dm:conv-6 dm:conv-7', 'CONTROL read elsewhere: an unread one stays at the next wake', full.map((n) => n.tag).join(' '));
+await closeAll();
+// The same over a server's notification with a channel still unread: it
+// replaces that one and stands for the unread channel alone (the one it names
+// was read before it was shown, and that read is answered once, at this
+// wake), so the read of the unread one closes it. It stood for both before,
+// and stayed up for good.
+apiState.answer = { items: [{ tag: 'chan:srv-6', title: 'carol sent a message', body: 'New message', nav: 'server:srv-6', channels: [8] }] };
+await wake();
+await waitShown(1);
+apiState.answer = {
+    items: [{ tag: 'chan:srv-6', title: 'bob sent a message', body: 'New message', nav: 'server:srv-6', channels: [5], already_read: true }],
+    read: [{ tag: 'chan:srv-6', channels: [5] }],
+};
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if ((await shown()).some((n) => n.title === 'bob sent a message')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+full = await shownFull();
+ck(full.length === 1 && JSON.stringify(full[0].data) === JSON.stringify({ nav: 'server:srv-6', channels: [8] }),
+    "read elsewhere: one named only because the push had to show something, over a server's unread channel, stands for that channel alone", JSON.stringify(full));
+apiState.answer = { items: [{ tag: 'dm:conv-8', title: 'dave sent you a message', body: 'New message', nav: 'dm:conv-8' }], read: [{ tag: 'chan:srv-6', channels: [8] }] };
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if (full.some((n) => n.tag === 'dm:conv-8') && !full.some((n) => n.tag === 'chan:srv-6')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+ck(full.map((n) => n.tag).join(' ') === 'dm:conv-8', '... and the read of that channel closes it', full.map((n) => n.tag).join(' '));
+await closeAll();
+// And one shown only because the push had to show something REPLACED by a new
+// message in another channel of that server: the new one stands for that
+// channel alone (every channel of the one it replaces was read before it was
+// shown), so the read of it closes it. It stood for both, and stayed up for
+// good, the seen one's read having come and gone.
+apiState.answer = {
+    items: [{ tag: 'chan:srv-7', title: 'bob sent a message', body: 'New message', nav: 'server:srv-7', channels: [5], already_read: true }],
+    read: [{ tag: 'chan:srv-7', channels: [5] }],
+};
+await wake();
+await waitShown(1);
+full = await shownFull();
+ck(full.length === 1 && full[0].data?.seen === true, 'read elsewhere: (a server\'s one, marked as shown only because the push had to show something)', JSON.stringify(full));
+apiState.answer = { items: [{ tag: 'chan:srv-7', title: 'carol sent a message', body: 'New message', nav: 'server:srv-7', channels: [6] }] };
+await wake();
+for (let i = 0; i < 50; i++) {
+    if ((await shown()).some((n) => n.title === 'carol sent a message')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+full = await shownFull();
+ck(full.length === 1 && JSON.stringify(full[0].data) === JSON.stringify({ nav: 'server:srv-7', channels: [6] }),
+    'read elsewhere: a new message replacing it stands for its own channel alone', JSON.stringify(full));
+apiState.answer = { items: [{ tag: 'dm:conv-10', title: 'dave sent you a message', body: 'New message', nav: 'dm:conv-10' }], read: [{ tag: 'chan:srv-7', channels: [6] }] };
+await wake();
+for (let i = 0; i < 50; i++) {
+    full = await shownFull();
+    if (full.some((n) => n.tag === 'dm:conv-10') && !full.some((n) => n.tag === 'chan:srv-7')) break;
+    await new Promise((r) => setTimeout(r, 100));
+}
+ck(full.map((n) => n.tag).join(' ') === 'dm:conv-10', '... and the read of that channel closes it', full.map((n) => n.tag).join(' '));
+apiState.answer = null;
+await closeAll();
 
 // ---- 7. The page's half: the backgrounded phone (api/webPushAway.ts) -------
 

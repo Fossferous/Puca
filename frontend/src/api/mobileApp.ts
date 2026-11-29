@@ -17,6 +17,7 @@
  * always did (sessions and notifications end when the app does).
  */
 import { registerPlugin, Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import { noteNotificationTap } from './notificationClicks';
 
 interface SovereignAppPlugin {
     /** `blocked` (APKs from 0.8.58): notifications are OFF at the app or
@@ -912,6 +913,10 @@ export function installMobileNav(): void {
         .catch(() => { if (usable === null) usable = false; });
     void App.addListener('navigate', ({ target }) => {
         if (!target) return;
+        // A notification or widget tapped while the app runs: the app it
+        // brought to the front is for this target, not for the conversation
+        // left open (api/notificationClicks.ts).
+        noteNotificationTap(target);
         pendingNav = target;
         // Drain the NATIVE copy too: the plugin stores every warm target in a
         // static that only consumeLaunchNav clears, and main.tsx calls that

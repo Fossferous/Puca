@@ -65,6 +65,13 @@ pub const CAP_GAMES: &str = "games";
 /// confirms it in `ServerFeatures`. Read by the same tokeniser.
 pub const CAP_PUSH_AWAY: &str = "push_away";
 
+/// The read-elsewhere capability (docs/SECURITY_MODEL.md, *Read on another
+/// device*): the client reads `ServerMessage::ConversationRead` (so it may be
+/// sent one when another device of its account has read a conversation) and
+/// will send `ClientMessage::ConversationSeen` once the server
+/// confirms it in `ServerFeatures`. Read by the same tokeniser.
+pub const CAP_READ_ELSEWHERE: &str = "read_elsewhere";
+
 /// The longest inactivity a client may claim in one report. Anything longer is
 /// "away" anyway; the clamp keeps an absurd value from meaning anything.
 pub const MAX_REPORTED_INACTIVE_SECS: u32 = 24 * 3600;
@@ -242,6 +249,9 @@ pub struct ClientCaps {
     pub games: bool,
     /// Announced `push_away`: will send `SetPushAway` once it is confirmed.
     pub push_away: bool,
+    /// Announced `read_elsewhere`: reads `ConversationRead`, and will send
+    /// `ConversationSeen` once it is confirmed.
+    pub read_elsewhere: bool,
 }
 
 impl ClientCaps {
@@ -262,6 +272,7 @@ impl ClientCaps {
             presence: Self::announced(raw, CAP_PRESENCE),
             games: Self::announced(raw, CAP_GAMES),
             push_away: Self::announced(raw, CAP_PUSH_AWAY),
+            read_elsewhere: Self::announced(raw, CAP_READ_ELSEWHERE),
         }
     }
 
@@ -282,6 +293,9 @@ impl ClientCaps {
         }
         if self.push_away {
             out.push(CAP_PUSH_AWAY.to_string());
+        }
+        if self.read_elsewhere {
+            out.push(CAP_READ_ELSEWHERE.to_string());
         }
         out
     }
@@ -854,6 +868,24 @@ mod rule_tests {
         assert_eq!(ClientCaps::parse(Some("push_away")).features(), vec!["push_away".to_string()]);
         // Not announced: never confirmed.
         assert_eq!(ClientCaps::parse(Some("own_voice,presence,games")).features_given(true), vec!["presence".to_string(), "games".to_string()]);
+    }
+
+    /// `read_elsewhere` (src/read_elsewhere.rs) rides the same list and is
+    /// confirmed only when announced, so a client never sends
+    /// `ConversationSeen` to a server that did not say it reads it.
+    #[test]
+    fn read_elsewhere_is_read_from_the_one_list_and_confirmed_only_when_announced() {
+        let caps = ClientCaps::parse(Some("own_voice,presence,games,push_away,read_elsewhere"));
+        assert!(caps.read_elsewhere && caps.push_away);
+        assert!(ClientCaps::parse(Some(" Read_Elsewhere ")).read_elsewhere);
+        assert!(!ClientCaps::parse(Some("read,elsewhere,read_elsewheres")).read_elsewhere, "whole names only");
+        assert!(!ClientCaps::parse(Some("own_voice,presence,games,push_away")).read_elsewhere, "a client from before it does not announce it");
+        assert_eq!(
+            caps.features_given(false),
+            vec!["presence".to_string(), "push_away".to_string(), "read_elsewhere".to_string()]
+        );
+        assert_eq!(ClientCaps::parse(Some("read_elsewhere")).features(), vec!["read_elsewhere".to_string()]);
+        assert!(!ClientCaps::parse(Some("push_away")).features().contains(&"read_elsewhere".to_string()));
     }
 
     #[test]

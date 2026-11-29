@@ -802,7 +802,10 @@ always shown.
 credential: a random secret made when you turned notifications on, kept in the
 browser's IndexedDB and stored on the server only as a SHA-256. It can read the titles
 of what is waiting for you and nothing else — it is not a session — and it dies with
-the subscription. Nothing else is written to disk for this: no message, no cache
+the subscription. Nothing else is written to disk for this but one list of ids beside
+it: for a server's notification still up, which of the channels it stands for you have
+read on another device since it was shown (*Read on another device*, below), dropped with
+that notification and at sign-out. No message, no cache
 (the worker has no fetch handler and caches nothing), and the notification text itself
 is held by the operating system like any notification's.
 
@@ -852,6 +855,70 @@ and this still says the app is in the background. It is held in memory per conne
 sent only by a browser where the setting is on, and read by nothing but the decision to
 push. A hidden tab of a desktop browser does not say so: that page keeps running and
 notifies by itself.
+
+### Read on another device
+
+Reading a conversation on one of your devices takes its notification off your others
+(`src/read_elsewhere.rs`, `frontend/src/api/readElsewhere.ts`). The device that marked a
+conversation read tells your server which one it is (`ConversationSeen`: a channel id,
+or a DM's conversation id), and your server tells **your own other devices**
+(`ConversationRead`), over their own connections to it. When a device has read a
+conversation is one rule (`frontend/src/api/conversationReads.ts`, docs/USER_GUIDE.md
+*When a read counts*), the same one its own unread marks follow, so it never tells your
+other devices about a read it would not count itself.
+
+- **Ids only.** The frame names a server, its channels, or a DM conversation: no
+  content, no sender, no count. It goes only to your account's connections, never to
+  anybody else's, never to the device that read it, and never through a third party:
+  the Android app's Google doorbell and the web app's push service carry nothing new
+  (every push is still the constant). A browser whose page is closed hears of it from
+  your server when its worker is next woken by a push, in the answer it already asks
+  for (`/push/web/pending`), and closes those notifications then; a read is never
+  pushed on its own, because a push must show something. A server's notification there
+  stands for several channels and closes once all of them were read, one at a time if
+  need be: the channels of it read so far are kept in that browser's IndexedDB, ids
+  only, until it closes or is replaced, and at sign-out.
+- **Read means read.** A conversation counts as read on a device only with the page
+  shown and in front of you, the PC not locked (the desktop app's own lock event), its
+  messages what Púca shows with nothing over them (no dialog such as Settings or one of
+  the desktop app's own questions, no picture viewer, no video, stream or camera in
+  fullscreen, no remote screen or call dialog over the whole window, no other view or
+  phone panel in their place), the list at its newest messages, and the window
+  used in the last minute: a click, a key, the wheel or a touch in it, brought to the
+  front, a message sent, the app opened. Nothing outside the page is asked: not the
+  system's idle time, not input on another monitor, not a cursor crossing the window,
+  and no focus kept from before you left. It is decided when the conversation opens,
+  the window comes back, you send, or a message arrives, and a refused one at your next
+  click, key, scroll or touch in Púca. The window coming back reads what it shows a
+  moment later (1.5 s), and not at all when what brought it up was a click on a
+  notification for something else: every notification raises the window before it opens
+  its conversation, and the page may hear which one it was only after the window is in
+  front (`frontend/src/api/notificationClicks.ts`), so the conversation left open would
+  otherwise be read, and taken off your other devices, without ever being in front of
+  you. Until you use the window, nothing but the clicked one is read: not a message
+  arriving meanwhile in the one left open, nor the catch-up after the PC wakes. The clicked
+  one is read when it opens. The page's own focus is not trusted where the app
+  runs inside another program that hides it (Púca for Steam Deck keeps it in a hidden
+  Steam browser view, which reports focus all the time): there the host's answer to "is
+  Púca on screen?" decides (docs/EMBEDDING.md, `isForeground`), so a game in front of you
+  takes nothing off your phone. A read made before a device's connection came back is
+  never told over the new one, however recent: whatever arrived while it was down was
+  never on that device's screen. Once the device has fetched what it missed and shown it,
+  the open conversation is read again by the same rule, and that read is told.
+- **What your server learns** is when one of your devices read a channel or a DM. For a
+  channel it knew already (the read marker moves with it, by the same rule); for a DM it
+  saw the conversation's history being fetched when you opened it, and now also hears
+  each later time it is read with something new in it. Nothing of this is stored: it is
+  held in memory, and for an account with notifications while Púca is closed, kept for
+  an hour beside the notifications its browsers' workers will ask about.
+- **It is checked.** A device can only report a channel it may see or a DM it is in; any
+  other report tells nobody anything. Taking a whole server's notifications away (**Mark
+  as Read**) tells your other devices which of its channels it marked.
+- **Where it cannot reach.** The Android app while it is in the background: its own
+  socket reads no such frame (that needs a new APK), so its notifications stay until you
+  open the app, which clears them as it always has. Android keeps one notification per
+  server, so even with the app running a channel read elsewhere takes it away only when
+  the whole server was marked read; a DM's goes on its own.
 
 ## 4. Is voice (and screen share) encrypted?
 

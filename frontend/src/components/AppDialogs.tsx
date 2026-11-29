@@ -22,6 +22,7 @@ import {
 import { CloseIcon } from './Icons';
 import './AppDialogs.css';
 import { useBackClose } from '../hooks/useBackClose';
+import { useCoversChat } from './chatCover';
 
 /**
  * A press in the question goes no further than the question. The page behind it is
@@ -48,6 +49,9 @@ const MAX_FIELD_ROWS = 12;
 
 function Question({ question }: { question: AppQuestion }) {
     const dialogRef = useRef<HTMLDialogElement>(null);
+    // A modal question, over the whole window and the chat's messages with it
+    // (chatCover.ts): what arrives behind it is not read while it waits.
+    useCoversChat(true, dialogRef);
     const firstControlRef = useRef<HTMLElement | null>(null);
     const [text, setText] = useState(question.initial);
     const messageId = useId();

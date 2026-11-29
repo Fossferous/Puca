@@ -1645,6 +1645,51 @@ messages*.
   takes its notification out of the notification centre, and the count starts
   again. Clicking the notification while it is on screen opens that
   conversation.
+- Reading it on **another of your devices** takes it away here too, within a
+  moment, while Púca is running here (the desktop app in the tray counts):
+  a channel or a DM read on your phone
+  clears the PC's notification for it, and the other way round. So does
+  **Mark as Read** on a server, for all of that server's. Your unread counts
+  catch up at the same time. This needs your server to be updated as well,
+  and **Group notifications by conversation** on (one notification per
+  message cannot be told apart from another).
+- **When a read counts.** A device tells your others it read a conversation
+  exactly when it marks that conversation read for itself (a channel's
+  unread count goes to zero there), and only while all of these hold on it:
+  - Púca is shown and in front of you: not minimised or in the tray, not
+    behind another window or a game (in Púca for Steam Deck, the Púca view on
+    screen), and on a phone the app open, not in the background;
+  - the PC is not locked;
+  - the conversation's messages are what Púca shows, with nothing over them
+    or in their place: not Settings, profile settings, Server Settings, your
+    profile on a server or another dialog (one of the desktop app's own
+    questions too), not a picture opened full size, not a video, stream or
+    camera in full screen, not a remote screen you are controlling, not the
+    voice, stream or checklist view, Púca Notes, the Friends or Tasks
+    dashboard or My Devices, and on a phone not the server, channel or
+    member list;
+  - the list is scrolled down to the newest messages (a little short of the
+    end counts), not up reading older ones;
+  - somebody has used that window in the last minute: a click, a key, the
+    mouse wheel or a touch in it, bringing it to the front, sending a
+    message, or opening Púca. A mouse pointer passing over the window does
+    not count, nor does using the PC somewhere else (another window, another
+    monitor).
+
+  It is read at these moments: when you open the conversation, a moment after
+  you come back to the window, when you send in it, a moment after a message
+  arrives in it, and, if one of those did not count, the next time you click,
+  type, scroll or touch in Púca, close what was over the conversation, or
+  scroll down to the newest messages. So a conversation left open on a PC
+  nobody is at takes nothing off your phone; it counts when you come back and
+  use the window. Coming back by clicking or tapping the notification of
+  another conversation (or of another server, or a reminder) does not count
+  the one you had open: the one you clicked is read when it opens, and the
+  other stays unread until you use the window with it in front of you. After
+  Púca's connection drops and comes back, nothing read before
+  it is told again (messages may have arrived meanwhile that this device never
+  showed): once what it missed is on screen, the open conversation is read
+  again by these same rules.
 - People joining a server are one notification per server in the same way.
 - Muted servers and channels (including **Only @mentions**) and people you
   blocked still do not notify. The one exception, while notifications are
@@ -1673,6 +1718,16 @@ Púca is not open. Tap the switch and allow notifications when the browser asks.
 - It names who wrote ("alice sent you a message"), never what they wrote.
   If Púca cannot reach your server at that moment, it says only **New activity
   in Púca**. Tapping a notification opens that conversation.
+- A conversation you read on another device has its notification here taken
+  away the next time this device is notified of anything within the hour
+  (even if you opened Púca here in between), or when you open that
+  conversation in Púca here. (Nothing is sent to this device just to take
+  one away: a notification has to show something.) A server's
+  notification (one per server here) goes once everything it was about has
+  been read, at once or one channel at a time, there or here. If you read a
+  message on another device in the moment before this one asked about it,
+  it may still be shown, and it is taken away the next time this device is
+  notified of anything.
 - Mutes and blocks on this device apply: a muted server (including one set to
   **Only @mentions**), a muted channel, or someone you blocked does not
   notify.

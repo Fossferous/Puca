@@ -1718,7 +1718,13 @@ pub async fn mark_server_read(
     .await;
 
     match result {
-        Ok(_) => StatusCode::OK.into_response(),
+        Ok(_) => {
+            // The account's other devices take this server's notifications
+            // away (src/read_elsewhere.rs). After the write, so a device that
+            // re-reads its unread counts on the frame finds them read.
+            crate::read_elsewhere::server_read(&state, claims.sub, &claims.sid, &server_id, viewable);
+            StatusCode::OK.into_response()
+        }
         Err(e) => {
             tracing::error!("Failed to mark server read: {:?}", e);
             (StatusCode::INTERNAL_SERVER_ERROR, "Failed to mark read").into_response()

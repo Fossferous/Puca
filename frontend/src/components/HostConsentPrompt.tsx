@@ -21,6 +21,7 @@ import { useEffect, useState } from 'react';
 import { setHostConsentHandler, type ConsentRequest } from '../api/devices/hostConsent';
 import { ALL_DISPLAYS } from '../api/devices/session';
 import './HostConsentPrompt.css';
+import { useCoversChat } from './chatCover';
 
 /** Describe, honestly, what a cross-user share connect is asking for — the
  *  consent surface must not claim "control the mouse and keyboard" for a
@@ -59,6 +60,8 @@ export function HostConsentPrompt() {
         setRequest(req);
     }), []);
 
+    // Over the whole window, the chat's messages with it (chatCover.ts).
+    useCoversChat(request !== null);
     if (!request) return null;
 
     const answer = (value: { monitor: number } | null) => {

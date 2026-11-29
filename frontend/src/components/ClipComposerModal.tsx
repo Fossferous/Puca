@@ -51,6 +51,7 @@ import { listChannels, sendChannelMessageEncrypted, type Channel } from '../api/
 import { API_BASE_URL } from '../api/config';
 import { getToken } from '../api/auth';
 import { useOutputDeviceRef } from '../hooks/useOutputDeviceRef';
+import { useCoversChat } from './chatCover';
 import { CloseIcon, ClipIcon, ShieldCheckIcon, WarningIcon } from './Icons';
 import { VideoPlayer } from './VideoPlayer';
 import './ClipComposerModal.css';
@@ -383,6 +384,8 @@ export function ClipComposerModal({ isOpen, onClose, bufferedSeconds, maxSeconds
         try { await cancelClip(id); } catch { /* the bus reflects whatever the server did */ }
     };
 
+    // Over the whole window, the chat's messages with it (chatCover.ts).
+    useCoversChat(isOpen);
     if (!isOpen) return null;
 
     const nonApproved = (phase === 'pending' || phase === 'approved') && outgoingStatus !== null && outgoingStatus !== 'pending' && outgoingStatus !== 'approved' ? outcomeCopy(outgoingStatus) : null;

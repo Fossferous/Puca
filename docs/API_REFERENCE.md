@@ -293,7 +293,7 @@ The push itself is the constant `{"w":"1"}` (src/wake/webpush.rs); these routes 
 | PATCH | `/push/web/subscription` | ✅ | `{id, gates}`: this device's mutes or blocks changed; the app also sends it at every start. Only a row the calling session made; anything else is 404 (register again, which mints a new secret). |
 | DELETE | `/push/web/subscription` | ✅ | `{endpoint}`. Returns `{removed}`. Signing the session out (`/auth/logout-session`) deletes its rows too. |
 | POST | `/push/web/test` | ✅ | Pushes to the calling session's browser now. `{sent}`; 404 when it has no subscription, 502 when the push service refused. |
-| POST | `/push/web/pending` | ❌ (the secret) | `{id, secret}` from the service worker: what knocked, as `{items: [{tag, title, body, nav}]}`, newest first, at most 4: only what arrived since that browser was last open and since its worker last asked, filtered by that subscription's mutes and blocks, and re-checked against what the member may see NOW, as the Android delivery socket re-checks what was parked for it: a channel message is named only if they can still view its channel, a clip prompt only if they can still view its voice channel, and a DM only if the sender could still send it (a conversation, no block either way, the recipient's consent). Titles name the sender ("alice sent you a message"); message content is never included. 404 for an unknown id or a wrong secret; 410 when the subscribing session has ended or its sign-in lapsed (the row is deleted). |
+| POST | `/push/web/pending` | ❌ (the secret) | `{id, secret}` from the service worker: what knocked, as `{items: [{tag, title, body, nav, channels?, already_read?}], read: [{tag, channels?, all?}]}`, newest first, at most 4. A channel item (`chan:<server>`, one per server) carries `channels`, the ids of that server's channels it stands for. `read` names what the account had in front of it on ANOTHER device since the worker last asked (`ConversationRead`, below), whether or not the page was open in between (the page hears only the reads made while it is open): the worker closes those notifications before it shows anything new (a `dm:` tag outright; a `chan:` one only when every channel it stands for is in `channels` or was read before, which the worker and the page keep in that browser's IndexedDB, or `all`, the whole server marked read), and a message read after it arrived is not in `items`, unless nothing unread is left to show (the push has promised a notification, so it names who rather than the generic text): then every item carries `already_read: true`, and the worker closes it at its next wake. Ids only: only what arrived since that browser was last open and since its worker last asked, filtered by that subscription's mutes and blocks, and re-checked against what the member may see NOW, as the Android delivery socket re-checks what was parked for it: a channel message is named only if they can still view its channel, a clip prompt only if they can still view its voice channel, and a DM only if the sender could still send it (a conversation, no block either way, the recipient's consent). Titles name the sender ("alice sent you a message"); message content is never included. 404 for an unknown id or a wrong secret; 410 when the subscribing session has ended or its sign-in lapsed (the row is deleted). |
 
 ---
 
@@ -367,11 +367,12 @@ subprotocol header `Sec-WebSocket-Protocol: bearer, <JWT>` (the server echoes
 proxy access log.
 
 **Client capabilities and device kind.** The URL also says what the client
-can read and what it is: `/ws?caps=own_voice,presence,games,push_away&kind=<desktop|mobile|browser>[&form=tablet]`,
+can read and what it is: `/ws?caps=own_voice,presence,games,push_away,read_elsewhere&kind=<desktop|mobile|browser>[&form=tablet]`,
 all optional. `caps` is ONE comma-separated list carrying every capability
 (`own_voice`: the account's call on another device, below; `presence`: idle
 and away, below; `games`: the in-call card games, below; `push_away`: the web
-app saying when its page cannot notify by itself, below); names are trimmed
+app saying when its page cannot notify by itself, below; `read_elsewhere`: a
+conversation read on another device of the account, below); names are trimmed
 and compared case-insensitively, and an
 unknown name is ignored, so a client can announce what an older server has
 never heard of. A query parameter rather than a frame because an older server
@@ -678,6 +679,44 @@ and never an `Error`; from a delivery socket it changes nothing. A server that
 does not confirm the capability is never sent it, and a client that never
 announces it is never told (an older client is pushed, as before, once its
 socket is gone). Shape pinned by `frontend/src/tests/fixtures/pushAway.json`.
+
+**Read on another device.** A client that puts `read_elsewhere` in its `caps`
+list, and whose socket's `ServerFeatures` confirms it, says when it has READ a
+conversation: when it marks it read for itself, by the rule its own unread
+marks follow (`frontend/src/api/conversationReads.ts`; docs/USER_GUIDE.md,
+*When a read counts*: shown and in front of its person, not locked, the
+messages on screen with nothing over them and at their newest, the window used
+in the last minute), once per socket until something new arrives in it; a read
+made before a socket is never sent over it (what came while the socket was
+down was never on that device's screen); a channel by id or a DM by
+conversation id:
+
+```json
+{"type":"ConversationSeen","payload":{"channel_id":42}}
+{"type":"ConversationSeen","payload":{"conversation_id":"<uuid>"}}
+```
+
+It moves no read cursor (`POST /channels/:id/read` does). The server checks the
+account may read it (`VIEW_CHANNEL`; a participant of the DM) and tells the
+account's OTHER connections that announced `read_elsewhere`, so each takes its
+notification of that conversation away. `POST /servers/:id/read` tells them
+too, after its write, with every channel it marked and `whole_server`:
+
+```json
+{"type":"ConversationRead","payload":{"server_id":"<id>","channel_ids":[42]}}
+{"type":"ConversationRead","payload":{"server_id":"<id>","channel_ids":[42,43],"whole_server":true}}
+{"type":"ConversationRead","payload":{"conversation_id":"<uuid>"}}
+```
+
+Ids only: no content, no sender, no count. Never to the connection that sent
+the `ConversationSeen` (for the REST route, never to any connection of the
+session that asked), never to another account, never to a delivery socket,
+never to a client that did not announce it; a read the account may not make
+(a hidden channel, somebody else's DM, a lookup that failed) tells nobody and
+is never answered or an `Error`. A browser whose page is not up learns of it
+from `/push/web/pending`'s `read` at its next push: a read is never pushed.
+Shapes pinned by `frontend/src/tests/fixtures/readElsewhere.json`, which both
+sides' tests parse.
 
 ### Games (Poker, Blackjack in a voice call)
 

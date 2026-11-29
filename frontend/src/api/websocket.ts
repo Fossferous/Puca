@@ -4,10 +4,11 @@ import { isMobile, isTauri } from './platform';
 import { applyOwnVoiceFrame, currentClientForm, currentClientKind, ownVoiceSupported, resetOwnVoice } from './ownVoice';
 
 /**
- * The socket URL, with what this client can read (`caps=own_voice,presence,games,push_away`,
+ * The socket URL, with what this client can read (`caps=own_voice,presence,games,push_away,read_elsewhere`,
  * one list - see CLIENT_CAPS: the account's voice state, ownVoice.ts,
- * idle/away presence, the in-call card games, api/games/protocol.ts, and the
- * web app saying when its page cannot notify by itself, api/webPushAway.ts)
+ * idle/away presence, the in-call card games, api/games/protocol.ts, the
+ * web app saying when its page cannot notify by itself, api/webPushAway.ts,
+ * and conversations read on the account's other devices, api/readElsewhere.ts)
  * and what kind of device it is (`kind=`). A server that predates them
  * ignores both; a server that knows them sends OwnVoiceState / UserStatus /
  * Game* frames ONLY to a socket that asked, so no older client is ever handed
@@ -57,7 +58,7 @@ export const MEDIA_ANNOUNCE_REFUSALS: readonly string[] = [
  * view shows as an error notice. The server confirms what it supports with
  * `ServerFeatures`, per socket — see `hasServerFeature`.
  */
-export const CLIENT_CAPS: readonly string[] = ['own_voice', 'presence', 'games', 'push_away'];
+export const CLIENT_CAPS: readonly string[] = ['own_voice', 'presence', 'games', 'push_away', 'read_elsewhere'];
 
 /** `base` with the capability announcement appended. */
 export function wsUrlWithCaps(base: string): string {

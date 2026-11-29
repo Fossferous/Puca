@@ -51,7 +51,10 @@ pub struct WsQuery {
     ///   `ServerFeatures`;
     /// - `games`: the Game* frames, confirmed back likewise;
     /// - `push_away`: the web app will say when its page cannot notify by
-    ///   itself (`ClientMessage::SetPushAway`), confirmed back likewise.
+    ///   itself (`ClientMessage::SetPushAway`), confirmed back likewise;
+    /// - `read_elsewhere`: it reads `ServerMessage::ConversationRead` and will
+    ///   say when it has a conversation in front of its person
+    ///   (`ClientMessage::ConversationSeen`), confirmed back likewise.
     /// A query parameter because an older server ignores one it does not
     /// know. It must stay a single `caps=a,b` list: this struct takes each
     /// key once, so a repeated `caps=` would fail the whole upgrade.
@@ -349,6 +352,9 @@ async fn handle_socket(
     // And whether it may be sent Game* frames (presence_caps is the default,
     // all false, for a delivery socket; set_conn_games refuses one anyway).
     state.set_conn_games(user_id, conn_id, presence_caps.games);
+    // And whether it may be sent ConversationRead (src/read_elsewhere.rs;
+    // never a delivery socket, whose presence_caps are all false).
+    state.set_conn_read_elsewhere(user_id, conn_id, presence_caps.read_elsewhere);
 
     tracing::info!(
         "User {} ({}) connected{}",
@@ -3230,6 +3236,14 @@ pub(crate) async fn handle_message(
             } else {
                 state.set_conn_push_away(user_id, conn_id, away);
             }
+        }
+
+        // Read on another device (src/read_elsewhere.rs): this connection has
+        // the conversation in front of its person, so the account's other
+        // connections take its notification away. Never answered, never an
+        // Error: a read the account may not make simply tells nobody.
+        ClientMessage::ConversationSeen { channel_id, conversation_id } => {
+            crate::read_elsewhere::on_seen(state, user_id, conn_id, channel_id, conversation_id).await;
         }
 
         // Games (docs/GAMES.md; src/games.rs). Every refusal is a typed
@@ -9849,7 +9863,7 @@ mod own_voice_state_tests {
         let Query(q) = parse(tablet).expect("a tablet's URL parses");
         assert_eq!(parse_ws_caps(q.caps.as_deref(), q.kind.as_deref(), q.form.as_deref()), (true, Some(super::TABLET)));
         let caps = crate::presence::ClientCaps::parse(q.caps.as_deref());
-        assert!(caps.presence && caps.games && caps.push_away, "presence, games and push_away from {tablet:?}");
+        assert!(caps.presence && caps.games && caps.push_away && caps.read_elsewhere, "presence, games, push_away and read_elsewhere from {tablet:?}");
         // Why `form` could be added at all: a parameter this struct does not
         // name is ignored, not refused - which is how a server from before
         // `form` takes a tablet's URL (and records `mobile`).
@@ -10256,7 +10270,7 @@ mod presence_ws_tests {
         /// already classified, then the presence half of connect.
         async fn open(state: &Arc<AppState>, uid: i32, caps: bool, headless: bool) -> Sock {
             let (tx, rx) = mpsc::channel::<ServerMessage>(256);
-            let caps = ClientCaps { presence: caps, games: false, push_away: false };
+            let caps = ClientCaps { presence: caps, ..ClientCaps::default() };
             let (conn, is_first, _) = state.register_session_classified(
                 uid as UserId,
                 format!("u{uid}"),

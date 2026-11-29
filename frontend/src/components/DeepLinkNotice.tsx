@@ -23,11 +23,14 @@ import { CloseIcon } from './Icons';
 import './Modal.css';
 import './DeepLinkNotice.css';
 import { useBackClose } from '../hooks/useBackClose';
+import { useCoversChat } from './chatCover';
 
 export function DeepLinkNotice() {
     const notice = useSyncExternalStore(subscribeDeepLinkNotice, getDeepLinkNotice, getDeepLinkNotice);
     const [checking, setChecking] = useState(false);
     useBackClose(dismissDeepLinkNotice, notice !== null);
+    // Over the whole window, the chat's messages with it (chatCover.ts).
+    useCoversChat(notice !== null);
 
     // Escape closes THIS, and only this: it is on top of whatever was open
     // (Settings, a call's dialogs), and one press must not close those too.

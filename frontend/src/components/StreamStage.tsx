@@ -72,6 +72,7 @@ import {
 import { interceptBack } from '../api/mobileApp';
 import { phoneKeyText, phoneDropsKey, macKeyboard } from './phoneKeyText';
 import { useBackClose } from '../hooks/useBackClose';
+import { useCoversChat } from './chatCover';
 
 const MOBILE = isMobile();
 
@@ -925,6 +926,9 @@ export function StreamStage({ onBackToChat, onMinimize, poppedStreams = [], onTo
     // Púca's over it and the system bars away (mediaFullscreen.ts route 0).
     const inAppFullscreen = appFullscreen !== null;
     useLayoutEffect(() => (inAppFullscreen ? holdBareFullscreen() : undefined), [inAppFullscreen]);
+    // The app's own fullscreen is over the whole window, the chat's messages
+    // with it (chatCover.ts; the browser's own fullscreen is counted there).
+    useCoversChat(inAppFullscreen);
 
     // The controls hide themselves after a while — never while a menu or the
     // volume panel is open, a control session needs its Stop button in reach,
