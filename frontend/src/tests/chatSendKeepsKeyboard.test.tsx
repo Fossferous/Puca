@@ -3,11 +3,12 @@
  * 2026-11-29: "when typing a message, the send button gets rid of the keyboard
  * and then send needs pressed again to send the message").
  *
- * A press on a button moves the focus to it by default, so the message box lost
- * the focus and the soft keyboard went down at the press; the page re-laid out
- * (the bottom bar back, the composer moved down) before the finger lifted, and the
- * release landed somewhere else, so no click reached Send. The press must leave
- * the focus in the message box (keyboard up, nothing moves) and the click send.
+ * Measured on the real Android app: a tap's mousedown moved the focus to Send,
+ * api/keyboardUp.ts took <html data-keyboard-up> away on that focusin at once, the
+ * bottom bar came back and moved the composer up 60 px before the tap's mouseup,
+ * so the click landed below the button. Chat's keepComposerFocus keeps the box's
+ * focus on a press while the keyboard is up. jsdom moves no focus and lays out
+ * nothing, so this pins the handler; the emulator run is in the commit.
  * The real Chat as chatTypingIndicator.test.tsx mounts it.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -117,24 +118,34 @@ async function mountChat() {
 const composerBox = () => document.querySelector<HTMLTextAreaElement>('textarea.message-textarea')!;
 const sendButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
 
+const taskToggle = () => document.querySelector<HTMLButtonElement>('button.task-mode-btn')!;
+const press = async (el: HTMLElement) => {
+    const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    await act(async () => { el.dispatchEvent(ev); });
+    return ev.defaultPrevented;
+};
+
 describe('Send keeps the keyboard up and sends at the first press', () => {
-    it('a finger or a mouse pressing Send leaves the focus in the message box', async () => {
+    afterEach(() => { delete document.documentElement.dataset.keyboardUp; });
+
+    it("with the phone's keyboard up, a press on Send or the task toggle keeps the message box's focus", async () => {
         await mountChat();
-        const box = composerBox();
-        expect(box, 'the message box').toBeTruthy();
         expect(sendButton(), 'the Send button').toBeTruthy();
-        await act(async () => { box.focus(); });
-        // The focus move rides the mousedown (a tap's compatibility one too): that is
-        // the one to stop.
-        const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
-        await act(async () => { sendButton().dispatchEvent(down); });
-        expect(down.defaultPrevented, 'mousedown does not take the focus to the button').toBe(true);
+        expect(taskToggle(), 'the task toggle').toBeTruthy();
+        document.documentElement.dataset.keyboardUp = '';
+        expect(await press(sendButton()), 'Send: the focus stays in the box, nothing moves under the finger').toBe(true);
+        expect(await press(taskToggle()), 'the task toggle: the same').toBe(true);
         // NOT the pointerdown: in WebKit (the iPhone) a prevented pointerdown cancels
         // the tap's click, so Send would never fire there.
         const pointer = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'touch' });
         await act(async () => { sendButton().dispatchEvent(pointer); });
         expect(pointer.defaultPrevented, 'pointerdown is left alone, or an iPhone never gets the click').toBe(false);
-        expect(document.activeElement, 'the message box keeps the focus (the keyboard stays up)').toBe(box);
+    });
+
+    it('CONTROL: with no keyboard up (a desktop, or a phone after Back) a press is as before', async () => {
+        await mountChat();
+        expect(await press(sendButton()), 'Send: the focus may go (keeping it would bring the keyboard back)').toBe(false);
+        expect(await press(taskToggle())).toBe(false);
     });
 
     it('CONTROL: the click on Send still sends what was typed', async () => {

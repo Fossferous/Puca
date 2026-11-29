@@ -684,6 +684,23 @@ interface ChatProps {
     onLogout?: () => void;
 }
 
+/**
+ * A press on a button beside the message box, while a phone's soft keyboard is
+ * up, keeps the box's focus. Measured on the real Android app (2026-11-29; the
+ * owner's "the send button gets rid of the keyboard and then send needs pressed
+ * again"): a tap's mousedown moved the focus to the button, api/keyboardUp.ts
+ * took `<html data-keyboard-up>` away on that focusin at once, the bottom bar came
+ * back and moved the composer up 60 px before the tap's mouseup, so the mouseup
+ * and the click landed below the button (the form, a tab) and nothing happened.
+ * Only while the keyboard is up: with it down nothing moves, and keeping the
+ * focus would bring the keyboard back up after Back had put it away; on a desktop
+ * the attribute is never set, so a mouse press is as before. mousedown, never
+ * pointerdown: in WebKit (the iPhone) a prevented pointerdown cancels the click.
+ */
+function keepComposerFocus(e: React.MouseEvent): void {
+    if (typeof document !== 'undefined' && 'keyboardUp' in document.documentElement.dataset) e.preventDefault();
+}
+
 export function Chat({ onLogout }: ChatProps) {
     noteRender('chat');
     const queryClient = useQueryClient();
@@ -7244,6 +7261,7 @@ export function Chat({ onLogout }: ChatProps) {
                             <span className="reply-content-preview"><MessagePreview content={replyingTo.content} max={60} /></span>
                             <button
                                 className="cancel-reply-btn"
+                                onMouseDown={keepComposerFocus}
                                 onClick={() => setReplyingTo(null)}
                                 title="Cancel reply"
                             >
@@ -7326,6 +7344,7 @@ export function Chat({ onLogout }: ChatProps) {
                         <button
                             type="button"
                             className={`task-mode-btn ${isTaskMode ? 'active' : ''}`}
+                            onMouseDown={keepComposerFocus}
                             onClick={() => setIsTaskMode(prev => !prev)}
                             title={isTaskMode ? 'Task mode ON - click to disable' : 'Click to create a task'}
                             disabled={!canSendHere}
@@ -7465,18 +7484,9 @@ export function Chat({ onLogout }: ChatProps) {
                             disabled={!canSendHere || pendingAttachments.some(a => a.status === 'uploading')}
                             title={pendingAttachments.some(a => a.status === 'uploading') ? 'Waiting for the upload to finish' : undefined}
                             aria-label="Send message"
-                            // A press must not take the focus from the message
-                            // box. On a phone that blur put the soft keyboard down
-                            // at the press, the page re-laid out under the finger
-                            // (the bottom bar back, the composer moved), and the
-                            // release landed elsewhere: no click, so Send needed a
-                            // second press (the owner's report, 2026-11-29). The
-                            // click still comes, and sends, with the keyboard up.
-                            // mousedown ONLY: a tap's focus move rides its mouse
-                            // compatibility events, and in WebKit (the iPhone) a
-                            // prevented pointerdown also cancels the click, so Send
-                            // would never fire there (measured in Edge and WebKit).
-                            onMouseDown={(e) => e.preventDefault()}
+                            // Keeps the message box's focus while the phone's keyboard is up
+                            // (keepComposerFocus): Send's first tap was lost there.
+                            onMouseDown={keepComposerFocus}
                         >
                             <SendIcon className="send-icon" />
                             <span className="send-label">Send</span>
