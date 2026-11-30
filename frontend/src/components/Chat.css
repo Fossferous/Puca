@@ -3005,10 +3005,14 @@ body.voice-drag-active {
     cursor: grabbing;
     user-select: none;
 }
-/* ---- Message grouping & dividers (the familiar chat-app pattern) ---- */
-.message:hover {
-    background: rgba(255, 255, 255, 0.03);
-    border-radius: 4px;
+/* ---- Message grouping & dividers (the familiar chat-app pattern) ----
+   Where something hovers: on a touchscreen it lit rows passing under a lifted thumb, and it would
+   win over the open row's own fill (.message.actions-open, same weight, earlier). */
+@media (hover: hover) {
+    .message:hover {
+        background: rgba(255, 255, 255, 0.03);
+        border-radius: 4px;
+    }
 }
 /* Same-author runs sit tight: the seam between two rows of a run is
    2 x --message-run-pad (2px; 0 in compact mode), and is made by shrinking the

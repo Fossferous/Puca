@@ -9,7 +9,8 @@
  * the real APK with real touches.
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { act } from 'react';
+import { act, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
@@ -17,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mountAppDialogs } from './appDialogsHost';
-import { opensActionsOnTap, pressBeganIn, trackPressStarts } from '../components/touchMessageActions';
+import { BAR_ARMS_AFTER_MS, opensActionsOnTap, pressBeganIn, trackPressStarts, useTouchMessageActions } from '../components/touchMessageActions';
 
 const ME = 1;
 const h = vi.hoisted(() => ({ hoverNone: false, rows: [] as Record<string, unknown>[] }));
@@ -210,6 +211,47 @@ describe('where nothing hovers, a tap on the message opens its bar', () => {
         expect(open('m8'), 'a nudge of 10 px keeps it').toBe(true);
         await act(async () => { list.scrollTop += 40; list.dispatchEvent(new Event('scroll')); });
         expect(open('m8'), 'scrolling closed it').toBe(false);
+    });
+
+    it('a second tap in the same place, as the bar opens under the finger, presses nothing on it; a tap a moment later does', async () => {
+        h.hoverNone = true;
+        let clock = 10_000;
+        vi.spyOn(performance, 'now').mockImplementation(() => clock);
+        await mountChat();
+        await tap(words('m8'));
+        expect(open('m8')).toBe(true);
+        clock += BAR_ARMS_AFTER_MS - 150;   // the thumb nudges the list again, where the bar now is
+        await tap(button('m8', 'Reply'));
+        expect(replying(), 'a nudge on a bar that opened under it').toBeNull();
+        await tap(button('m8', 'Quote'));
+        expect(composer()!.value, 'nor quoted').toBe('');
+        clock += 400;                        // CONTROL: the bar has been there a moment: a choice
+        await tap(button('m8', 'Reply'));
+        expect(replying()?.textContent).toContain('bob');
+    });
+
+    it('a click in a portal the row renders (a picture viewer, a picker) opens nothing on the row', async () => {
+        h.hoverNone = true;
+        function Row() {
+            const list = useRef<HTMLDivElement>(null);
+            const { openId, onMessageClick } = useTouchMessageActions(list);
+            return (
+                <div ref={list}>
+                    <div id="msg-p1" className={`message${openId === 'p1' ? ' actions-open' : ''}`} onClick={(e) => onMessageClick(e, 'p1')}>
+                        <p className="message-content">words</p>
+                        {createPortal(<div id="lightbox">the viewer's dark band</div>, document.body)}
+                    </div>
+                </div>
+            );
+        }
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => { root!.render(<Row />); });
+        await tap(document.getElementById('lightbox')!);
+        expect(row('p1').classList.contains('actions-open'), 'a click in the portal').toBe(false);
+        await tap(row('p1').querySelector('.message-content')!);
+        expect(row('p1').classList.contains('actions-open'), 'CONTROL: a tap on the words').toBe(true);
     });
 
     it('CONTROL: with a mouse (hover: hover) a tap opens nothing; the bar is :hover there', async () => {

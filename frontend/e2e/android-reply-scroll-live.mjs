@@ -18,6 +18,8 @@
 //   tap       a real tap where a closed bar's Reply (then Quote) would be, on six messages, after
 //             a flick each time: no reply and nothing quoted; the bar opens instead (the bar is
 //             what the tap shows). The press began on the words: the PREMISE, read from the page.
+//   twice     two taps in one place, the second under half a second after the first: the first
+//             opens the bar under the finger, the second comes down on its Reply and sets nothing.
 //   scroll    a flick and a slow drag: no bar is drawn on any message while or after the list
 //             moves, and an open bar closes when the list scrolls.
 //   open      POSITIVE CONTROLS, the deliberate ways: a tap opens the bar, then a tap on its
@@ -172,7 +174,7 @@ try {
             return btn ? `button:${btn.title || btn.textContent.trim().slice(0, 20)}` : el.closest('.message-actions') ? 'bar' : el.closest('.message') ? 'message' : el.tagName.toLowerCase();
         };
         for (const type of ['pointerdown', 'click', 'contextmenu']) {
-            document.addEventListener(type, (e) => log.push({ type, on: what(e.target) }), true);
+            document.addEventListener(type, (e) => log.push({ type, on: what(e.target), t: Math.round(performance.now()) }), true);
         }
         const bars = new Set();
         setInterval(() => {
@@ -220,9 +222,10 @@ try {
         await neutral();
         await take();
     };
-    // A message under a finger is :hover (Chat.css widens a hovered row by 1.25rem each side), so where
-    // its bar's buttons WOULD be is measured with :hover forced on it through DevTools and the bar
-    // drawn for the measurement, then both put back.
+    // A message under a finger is :hover (on the old APK Chat.css widened a hovered row by 1.25rem
+    // each side; now the open row is), so where its bar's buttons WOULD be is measured with :hover
+    // forced on it through DevTools, the open class on this build, and the bar drawn for the
+    // measurement, then all put back.
     const cdp = await P.context().newCDPSession(P);
     await cdp.send('DOM.enable');
     await cdp.send('CSS.enable');
@@ -243,14 +246,18 @@ try {
         const out = [];
         for (const id of ids.slice(0, 8)) {
             await hover(id, true);
-            const spot = await P.evaluate(([id, title]) => {
+            const spot = await P.evaluate(([id, title, opened]) => {
                 const sc = document.querySelector('.messages-container').getBoundingClientRect();
-                const bar = document.getElementById(id).querySelector('.message-actions');
+                const row = document.getElementById(id);
+                const bar = row.querySelector('.message-actions');
+                // Drawn as this build draws it: :hover's (the old APK), or a tap's open row's.
+                if (opened) row.classList.add('actions-open');
                 bar.style.display = 'flex';
                 const r = bar.querySelector(`.msg-action-btn[title="${title}"]`)?.getBoundingClientRect();
                 bar.style.display = '';
+                if (opened) row.classList.remove('actions-open');
                 return r && r.top > sc.top + 20 && r.bottom < sc.bottom - 20 ? { id, x: r.x + r.width / 2, y: r.y + r.height / 2 } : null;
-            }, [id, title]);
+            }, [id, title, !OLD]);
             await hover(id, false);
             if (spot) out.push(spot);
         }
@@ -294,6 +301,23 @@ try {
     }
     bug('tap: no tap set a reply or quoted a message', results.length === 6 && results.every(r => !r.replying && !r.quoted), results);
     if (!OLD) check('tap: ...and each tap opened the tapped message\'s bar instead', results.every(r => r.open), results);
+
+    // ── twice: the bar opens where the finger is, and the next nudge there lands on it
+    if (!OLD) {
+        step('two taps in the same place');
+        await reset();
+        const spot = (await wouldBe('Reply'))[1];
+        if (spot) {
+            const p = toScreen(spot);
+            sh(`input tap ${p.x} ${p.y}; input tap ${p.x} ${p.y}`);
+            await sleep(1200);
+            const s = await state();
+            const downs = (await take()).log.filter(e => e.type === 'pointerdown');
+            const gap = downs.length === 2 ? downs[1].t - downs[0].t : null;
+            check('twice: PREMISE: the second tap came down on the Reply the first one opened, under 0.5 s later', downs[0]?.on === 'message' && downs[1]?.on === 'button:Reply' && gap !== null && gap < 500, { downs, gap });
+            check('twice: ...and set no reply', !s.replying, s);
+        } else check('twice: a message in view to tap', false);
+    }
 
     // ── scroll
     step('scrolling draws no bar');

@@ -20,9 +20,10 @@
  * scrolls or another place is pressed. A hovered row no longer changes shape there either (Chat.css
  * stretched it 1.25rem each side on :hover, moving the bar sideways when a tap's hover came or
  * went: measured on the same APK, a tap aimed at an open bar's Quote came down on Quote and was
- * clicked on Reply); the open row is the one drawn stretched. And on every pointer, a press on a bar's button counts only
- * if the press BEGAN on that bar (`pressBeganIn`), so no tap can press a button it was not on when
- * the finger came down, whatever shows the bar.
+ * clicked on Reply); the open row is the one drawn stretched. A bar a tap opened takes no press
+ * for BAR_ARMS_AFTER_MS: it opens where the finger is, and the next nudge lands on it. And on every
+ * pointer, a press on a bar's button counts only if the press BEGAN on that bar (`pressBeganIn`),
+ * so no tap can press a button it was not on when the finger came down, whatever shows the bar.
  *
  * iPhone and iPad: Safari fires no `contextmenu` on a long press (longPressMenu.ts), so the bar is
  * how a message is replied to or quoted there; a tap still opens it. A desktop (a mouse, `hover:
@@ -56,11 +57,18 @@ export function opensActionsOnTap(target: EventTarget | null): boolean {
 
 // ── a press must begin where it is taken ──────────────────────────────────────────────────────
 
-interface LastPress { began: EventTarget | null; endedAt: number }
+interface LastPress { began: EventTarget | null; beganAt: number; endedAt: number; barOpenedAt: number }
 const lastPress = new WeakMap<Document, LastPress>();
 
 /** A click this soon after a pointer let go is that pointer's click (Chromium sends it at once). */
 export const CLICK_FOLLOWS_RELEASE_MS = 1000;
+
+/**
+ * A press on a bar a tap has just opened, beginning sooner than this after it opened, presses
+ * nothing: the bar opens where the finger is, and a second nudge of the list in the same place
+ * is not a choice of what is on a bar the finger never saw.
+ */
+export const BAR_ARMS_AFTER_MS = 500;
 
 /**
  * Remembers where each pointer press began and when it let go, once per document (capture: before
@@ -68,16 +76,22 @@ export const CLICK_FOLLOWS_RELEASE_MS = 1000;
  */
 export function trackPressStarts(doc: Document): void {
     if (lastPress.has(doc)) return;
-    const last: LastPress = { began: null, endedAt: -Infinity };
+    const last: LastPress = { began: null, beganAt: -Infinity, endedAt: -Infinity, barOpenedAt: -Infinity };
     lastPress.set(doc, last);
-    doc.addEventListener('pointerdown', (e) => { last.began = e.target; last.endedAt = Infinity; }, true);
+    doc.addEventListener('pointerdown', (e) => { last.began = e.target; last.beganAt = performance.now(); last.endedAt = Infinity; }, true);
     doc.addEventListener('pointerup', () => { last.endedAt = performance.now(); }, true);
     doc.addEventListener('pointercancel', () => { last.endedAt = performance.now(); }, true);
 }
 
+/** A tap opened a message's bar just now (useTouchMessageActions). */
+export function noteBarOpened(doc: Document, at = performance.now()): void {
+    const last = lastPress.get(doc);
+    if (last) last.barOpenedAt = at;
+}
+
 /**
  * May this click press a control inside `bar`? A pointer's click only when its press began inside
- * the bar. A click no pointer made presses as it always did: a key's (Enter, Space: detail 0), and
+ * the bar, and not within BAR_ARMS_AFTER_MS of a tap opening a bar. A click no pointer made presses as it always did: a key's (Enter, Space: detail 0), and
  * one assistive technology sends with no pointer moving (no pointer let go just before it).
  */
 export function pressBeganIn(bar: Element | null, click: Pick<MouseEvent, 'detail'>, now = performance.now()): boolean {
@@ -85,6 +99,7 @@ export function pressBeganIn(bar: Element | null, click: Pick<MouseEvent, 'detai
     if (click.detail === 0) return true;
     const last = lastPress.get(bar.ownerDocument);
     if (!last || now - last.endedAt > CLICK_FOLLOWS_RELEASE_MS) return true;
+    if (last.beganAt - last.barOpenedAt < BAR_ARMS_AFTER_MS) return false;
     return last.began instanceof Node && bar.contains(last.began);
 }
 
@@ -106,7 +121,12 @@ export function useTouchMessageActions(listRef: RefObject<HTMLElement | null>): 
 
     const onMessageClick = useCallback((e: React.MouseEvent, id: string) => {
         if (!tapOpensActions()) return;
+        // A click inside something the row renders into a portal (the picture viewer, a picker)
+        // bubbles here through React, not through the page: not a tap on this message.
+        if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
         if (!opensActionsOnTap(e.target)) return;
+        // Noted on a close too, which arms nothing: the bar is gone.
+        noteBarOpened(document);
         setOpenId(cur => (cur === id ? null : id));
     }, []);
 
