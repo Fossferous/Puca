@@ -957,13 +957,30 @@
 
 /* Hover stretches the row's background to the list's edges: HORIZONTAL only.
    A hover that also set vertical padding overrode the grouped rows' (compact
-   mode did, moving every row below the pointer by ~3px on each hover). */
-.message:hover {
-    background: rgba(49, 50, 68, 0.3);
-    margin-left: -1.25rem;
-    margin-right: -1.25rem;
-    padding-left: 1.25rem;
-    padding-right: 1.25rem;
+   mode did, moving every row below the pointer by ~3px on each hover).
+   Only where something hovers. On a touchscreen :hover is a tap's leftover that comes and goes
+   on its own, and the stretch moves the row's action bar 1.25rem sideways with it: on the
+   Android app a tap aimed at an open bar's Quote came down on Quote and was clicked on Reply,
+   the tap's own hover having moved the bar under the finger. There the message whose bar a tap
+   opened is the one drawn this way (components/touchMessageActions.ts), and nothing else moves. */
+@media (hover: hover) {
+    .message:hover {
+        background: rgba(49, 50, 68, 0.3);
+        margin-left: -1.25rem;
+        margin-right: -1.25rem;
+        padding-left: 1.25rem;
+        padding-right: 1.25rem;
+    }
+}
+
+@media (hover: none) {
+    .message.actions-open {
+        background: rgba(49, 50, 68, 0.3);
+        margin-left: -1.25rem;
+        margin-right: -1.25rem;
+        padding-left: 1.25rem;
+        padding-right: 1.25rem;
+    }
 }
 
 /* Edit Server Profile (per-server nickname) modal */
@@ -1735,6 +1752,20 @@ button.message-attachment.error { color: #ffb4b4; }
 
 .message:hover .message-actions {
     display: flex;
+}
+
+/* Where nothing hovers, :hover is a tap's leftover, and showing the bar with it let the tap that
+   showed it press Reply or Quote under the finger (Chromium hit-tests the click after the hover
+   moved), and drew a bar under the thumb's last place as the list scrolled. There a tap on the
+   message opens it instead: components/touchMessageActions.ts, the same media query. */
+@media (hover: none) {
+    .message:hover .message-actions {
+        display: none;
+    }
+
+    .message.actions-open .message-actions {
+        display: flex;
+    }
 }
 
 .msg-action-btn {
@@ -2974,10 +3005,14 @@ body.voice-drag-active {
     cursor: grabbing;
     user-select: none;
 }
-/* ---- Message grouping & dividers (the familiar chat-app pattern) ---- */
-.message:hover {
-    background: rgba(255, 255, 255, 0.03);
-    border-radius: 4px;
+/* ---- Message grouping & dividers (the familiar chat-app pattern) ----
+   Where something hovers: on a touchscreen it lit rows passing under a lifted thumb, and it would
+   win over the open row's own fill (.message.actions-open, same weight, earlier). */
+@media (hover: hover) {
+    .message:hover {
+        background: rgba(255, 255, 255, 0.03);
+        border-radius: 4px;
+    }
 }
 /* Same-author runs sit tight: the seam between two rows of a run is
    2 x --message-run-pad (2px; 0 in compact mode), and is made by shrinking the
