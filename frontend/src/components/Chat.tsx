@@ -242,6 +242,7 @@ import { searchChannel, searchDM, type SearchOutcome } from '../api/searchMessag
 import { useUnsentWork } from '../api/workInFlight';
 import { askConfirm, askText, leaveNotice, tellUser } from '../api/appDialogs';
 import { useBackClose } from '../hooks/useBackClose';
+import { pressBeganIn, trackPressStarts, useTouchMessageActions } from './touchMessageActions';
 
 /** A file that may be a HEIC (its type or name says so, or it has no type:
  *  what Windows gives a .heic); its first bytes decide (api/heif.ts). */
@@ -542,6 +543,13 @@ function MessageToolbar({ messageId, onQuote, onForward, onReply, onEdit, onPin,
     // the real id stays disabled until handleSend swaps in the server id.
     // Quote/Forward only need the content, so they stay live.
     const isLocal = messageId.startsWith('local_');
+    // A press counts only where it began (components/touchMessageActions.ts): on Android a tap
+    // that showed this bar was then hit-tested on it, and pressed Reply or Quote by itself.
+    useEffect(() => trackPressStarts(document), []);
+    const pressed = (act: () => void) => (e: React.MouseEvent<HTMLButtonElement>) => {
+        if (!pressBeganIn(e.currentTarget.closest('.message-actions'), e.nativeEvent)) return;
+        act();
+    };
     const [showPicker, setShowPicker] = useState(false);
     useBackClose(() => setShowPicker(false), showPicker);
     const triggerRef = useRef<HTMLButtonElement>(null);
@@ -631,43 +639,43 @@ function MessageToolbar({ messageId, onQuote, onForward, onReply, onEdit, onPin,
                 ref={triggerRef}
                 className="msg-action-btn"
                 disabled={isLocal}
-                onClick={() => setShowPicker(v => !v)}
+                onClick={pressed(() => setShowPicker(v => !v))}
                 title={isLocal ? 'Sending…' : 'Add Reaction'}
             >
                 <SmileIcon />
             </button>
             {onReply && (
-                <button className="msg-action-btn" disabled={isLocal} onClick={onReply} title={isLocal ? 'Sending…' : 'Reply'}>
+                <button className="msg-action-btn" disabled={isLocal} onClick={pressed(onReply)} title={isLocal ? 'Sending…' : 'Reply'}>
                     <ReplyIcon />
                 </button>
             )}
             {onQuote && (
-                <button className="msg-action-btn" onClick={onQuote} title="Quote">
+                <button className="msg-action-btn" onClick={pressed(onQuote)} title="Quote">
                     <NoteIcon />
                 </button>
             )}
             {onForward && (
-                <button className="msg-action-btn" onClick={onForward} title="Forward">
+                <button className="msg-action-btn" onClick={pressed(onForward)} title="Forward">
                     <ForwardIcon />
                 </button>
             )}
             {onEdit && (
-                <button className="msg-action-btn" disabled={isLocal} onClick={onEdit} title={isLocal ? 'Sending…' : 'Edit'}>
+                <button className="msg-action-btn" disabled={isLocal} onClick={pressed(onEdit)} title={isLocal ? 'Sending…' : 'Edit'}>
                     <PencilIcon />
                 </button>
             )}
             {onPin && (
-                <button className="msg-action-btn" disabled={isLocal} onClick={onPin} title={isLocal ? 'Sending…' : 'Pin Message'}>
+                <button className="msg-action-btn" disabled={isLocal} onClick={pressed(onPin)} title={isLocal ? 'Sending…' : 'Pin Message'}>
                     <PinIcon />
                 </button>
             )}
             {onHide && (
-                <button className="msg-action-btn" disabled={isLocal} onClick={onHide} title={isLocal ? 'Sending…' : 'Delete for me (hides it only for you)'}>
+                <button className="msg-action-btn" disabled={isLocal} onClick={pressed(onHide)} title={isLocal ? 'Sending…' : 'Delete for me (hides it only for you)'}>
                     <EyeOffIcon />
                 </button>
             )}
             {onDelete && (
-                <button className="msg-action-btn delete" disabled={isLocal} onClick={onDelete} title={isLocal ? 'Sending…' : 'Delete for everyone'}>
+                <button className="msg-action-btn delete" disabled={isLocal} onClick={pressed(onDelete)} title={isLocal ? 'Sending…' : 'Delete for everyone'}>
                     <TrashIcon />
                 </button>
             )}
@@ -791,6 +799,9 @@ export function Chat({ onLogout }: ChatProps) {
     // user is reading further up. Refs (not state) because WS-driven effects
     // read these without wanting a re-render per scroll tick.
     const messagesContainerRef = useRef<HTMLDivElement>(null);
+    // On a touchscreen a message's action bar opens with a tap on it, not with :hover
+    // (components/touchMessageActions.ts).
+    const touchActions = useTouchMessageActions(messagesContainerRef);
     const atBottomRef = useRef(true);
     const lastTailIdRef = useRef<string>('');
     const lastLenRef = useRef(0);
@@ -6983,7 +6994,8 @@ export function Chat({ onLogout }: ChatProps) {
                                             // CHANNEL rows had one, so every DM hit was a dead click
                                             // that then blamed "further back than loaded history".
                                             id={`msg-${msg.id}`}
-                                            className={`message ${grouped ? 'grouped' : ''}`}
+                                            className={`message ${grouped ? 'grouped' : ''}${touchActions.openId === msg.id ? ' actions-open' : ''}`}
+                                            onClick={(e) => touchActions.onMessageClick(e, msg.id)}
                                             onContextMenu={(e) => {
                                                 const pressX = e.clientX, pressY = e.clientY;
                                                 showContextMenu(e, [
@@ -7163,7 +7175,8 @@ export function Chat({ onLogout }: ChatProps) {
                                         <div
                                             key={msg.id}
                                             id={`msg-${msg.id}`}
-                                            className={`message ${grouped ? 'grouped' : ''} ${mentionsMe ? 'mentioned' : ''}`}
+                                            className={`message ${grouped ? 'grouped' : ''} ${mentionsMe ? 'mentioned' : ''}${touchActions.openId === msg.id ? ' actions-open' : ''}`}
+                                            onClick={(e) => touchActions.onMessageClick(e, msg.id)}
                                             onContextMenu={(e) => {
                                                 // Optimistic local_ ids: only content-based actions
                                                 // (quote/forward/copy) work before the server id lands.
