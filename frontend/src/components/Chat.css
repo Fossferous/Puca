@@ -973,9 +973,13 @@
     }
 }
 
+/* Its fill is the one a hovered row ends up with on a desktop (the faint one further down, which
+   wins over the rgba(49, 50, 68, 0.3) above there): the dark one alone put a message's time on
+   Light at 3.26:1 (light-surfaces-real-browser.mjs). */
 @media (hover: none) {
     .message.actions-open {
-        background: rgba(49, 50, 68, 0.3);
+        background: rgba(255, 255, 255, 0.03);
+        border-radius: 4px;
         margin-left: -1.25rem;
         margin-right: -1.25rem;
         padding-left: 1.25rem;
@@ -3006,8 +3010,8 @@ body.voice-drag-active {
     user-select: none;
 }
 /* ---- Message grouping & dividers (the familiar chat-app pattern) ----
-   Where something hovers: on a touchscreen it lit rows passing under a lifted thumb, and it would
-   win over the open row's own fill (.message.actions-open, same weight, earlier). */
+   Where something hovers: on a touchscreen it lit rows passing under a lifted thumb. The open row
+   there (.message.actions-open, near the top) is given this same fill. */
 @media (hover: hover) {
     .message:hover {
         background: rgba(255, 255, 255, 0.03);
