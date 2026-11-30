@@ -18,8 +18,9 @@
 //   tap       a real tap where a closed bar's Reply (then Quote) would be, on six messages, after
 //             a flick each time: no reply and nothing quoted; the bar opens instead (the bar is
 //             what the tap shows). The press began on the words: the PREMISE, read from the page.
-//   twice     two taps in one place, the second under half a second after the first: the first
-//             opens the bar under the finger, the second comes down on its Reply and sets nothing.
+//   twice     two taps in one place, the second under half a second after the first, and again a
+//             second apart: the first opens the bar under the finger, the second comes down on its
+//             Reply and sets nothing (a deliberate press elsewhere on it is `open`, below).
 //   scroll    a flick and a slow drag: no bar is drawn on any message while or after the list
 //             moves, and an open bar closes when the list scrolls.
 //   open      POSITIVE CONTROLS, the deliberate ways: a tap opens the bar, then a tap on its
@@ -317,6 +318,19 @@ try {
             check('twice: PREMISE: the second tap came down on the Reply the first one opened, under 0.5 s later', downs[0]?.on === 'message' && downs[1]?.on === 'button:Reply' && gap !== null && gap < 500, { downs, gap });
             check('twice: ...and set no reply', !s.replying, s);
         } else check('twice: a message in view to tap', false);
+        // The thumb resting a second between two nudges in the same place.
+        await reset();
+        const spot2 = (await wouldBe('Reply'))[1];
+        if (spot2) {
+            const p = toScreen(spot2);
+            sh(`input tap ${p.x} ${p.y}; sleep 1; input tap ${p.x} ${p.y}`);
+            await sleep(1200);
+            const s = await state();
+            const downs = (await take()).log.filter(e => e.type === 'pointerdown');
+            const gap = downs.length === 2 ? downs[1].t - downs[0].t : null;
+            check('twice: PREMISE: a second later, the same place came down on the Reply the first tap opened', downs[0]?.on === 'message' && downs[1]?.on === 'button:Reply' && gap !== null && gap >= 900 && gap < 1500, { downs, gap });
+            check('twice: ...and set no reply either', !s.replying, s);
+        } else check('twice: a message in view to tap (the second time)', false);
     }
 
     // ── scroll

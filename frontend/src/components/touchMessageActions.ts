@@ -21,7 +21,8 @@
  * stretched it 1.25rem each side on :hover, moving the bar sideways when a tap's hover came or
  * went: measured on the same APK, a tap aimed at an open bar's Quote came down on Quote and was
  * clicked on Reply); the open row is the one drawn stretched. A bar a tap opened takes no press
- * for BAR_ARMS_AFTER_MS: it opens where the finger is, and the next nudge lands on it. And on every
+ * for BAR_ARMS_AFTER_MS, nor where that tap was for BAR_ARMS_IN_PLACE_MS: it opens where the
+ * finger is, and the next nudge lands on it. And on every
  * pointer, a press on a bar's button counts only if the press BEGAN on that bar (`pressBeganIn`),
  * so no tap can press a button it was not on when the finger came down, whatever shows the bar.
  *
@@ -57,7 +58,10 @@ export function opensActionsOnTap(target: EventTarget | null): boolean {
 
 // ── a press must begin where it is taken ──────────────────────────────────────────────────────
 
-interface LastPress { began: EventTarget | null; beganAt: number; endedAt: number; barOpenedAt: number }
+interface LastPress {
+    began: EventTarget | null; beganAt: number; beganX: number; beganY: number; endedAt: number;
+    barOpenedAt: number; barOpenedX: number; barOpenedY: number;
+}
 const lastPress = new WeakMap<Document, LastPress>();
 
 /** A click this soon after a pointer let go is that pointer's click (Chromium sends it at once). */
@@ -71,35 +75,60 @@ export const CLICK_FOLLOWS_RELEASE_MS = 1000;
 export const BAR_ARMS_AFTER_MS = 500;
 
 /**
+ * Longer where the tap that opened it was: a thumb resting between nudges comes down there again
+ * after a pause. A press there counts once the bar has been showing this long.
+ */
+export const BAR_ARMS_IN_PLACE_MS = 1500;
+/** "There": within this many CSS px of the tap that opened it, about a fingertip. */
+export const SAME_PLACE_PX = 24;
+
+/**
  * Remembers where each pointer press began and when it let go, once per document (capture: before
  * any handler sees the press).
  */
 export function trackPressStarts(doc: Document): void {
     if (lastPress.has(doc)) return;
-    const last: LastPress = { began: null, beganAt: -Infinity, endedAt: -Infinity, barOpenedAt: -Infinity };
+    const last: LastPress = {
+        began: null, beganAt: -Infinity, beganX: NaN, beganY: NaN, endedAt: -Infinity,
+        barOpenedAt: -Infinity, barOpenedX: NaN, barOpenedY: NaN,
+    };
     lastPress.set(doc, last);
-    doc.addEventListener('pointerdown', (e) => { last.began = e.target; last.beganAt = performance.now(); last.endedAt = Infinity; }, true);
+    doc.addEventListener('pointerdown', (e) => {
+        last.began = e.target;
+        last.beganAt = performance.now();
+        last.beganX = e.clientX;
+        last.beganY = e.clientY;
+        last.endedAt = Infinity;
+    }, true);
     doc.addEventListener('pointerup', () => { last.endedAt = performance.now(); }, true);
     doc.addEventListener('pointercancel', () => { last.endedAt = performance.now(); }, true);
 }
 
-/** A tap opened a message's bar just now (useTouchMessageActions). */
-export function noteBarOpened(doc: Document, at = performance.now()): void {
+/** A tap at (x, y) opened a message's bar just now (useTouchMessageActions). */
+export function noteBarOpened(doc: Document, x: number, y: number, at = performance.now()): void {
     const last = lastPress.get(doc);
-    if (last) last.barOpenedAt = at;
+    if (!last) return;
+    last.barOpenedAt = at;
+    last.barOpenedX = x;
+    last.barOpenedY = y;
 }
 
 /**
  * May this click press a control inside `bar`? A pointer's click only when its press began inside
- * the bar, and not within BAR_ARMS_AFTER_MS of a tap opening a bar. A click no pointer made presses as it always did: a key's (Enter, Space: detail 0), and
- * one assistive technology sends with no pointer moving (no pointer let go just before it).
+ * the bar, not within BAR_ARMS_AFTER_MS of a tap opening a bar, and not within BAR_ARMS_IN_PLACE_MS
+ * where that tap was. A click no pointer made presses as it always did: a key's (Enter, Space:
+ * detail 0), and one assistive technology sends with no pointer moving (no pointer let go just
+ * before it).
  */
 export function pressBeganIn(bar: Element | null, click: Pick<MouseEvent, 'detail'>, now = performance.now()): boolean {
     if (!bar) return false;
     if (click.detail === 0) return true;
     const last = lastPress.get(bar.ownerDocument);
     if (!last || now - last.endedAt > CLICK_FOLLOWS_RELEASE_MS) return true;
-    if (last.beganAt - last.barOpenedAt < BAR_ARMS_AFTER_MS) return false;
+    const since = last.beganAt - last.barOpenedAt;
+    if (since < BAR_ARMS_AFTER_MS) return false;
+    const inPlace = Math.hypot(last.beganX - last.barOpenedX, last.beganY - last.barOpenedY) < SAME_PLACE_PX;
+    if (inPlace && since < BAR_ARMS_IN_PLACE_MS) return false;
     return last.began instanceof Node && bar.contains(last.began);
 }
 
@@ -126,7 +155,7 @@ export function useTouchMessageActions(listRef: RefObject<HTMLElement | null>): 
         if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
         if (!opensActionsOnTap(e.target)) return;
         // Noted on a close too, which arms nothing: the bar is gone.
-        noteBarOpened(document);
+        noteBarOpened(document, e.clientX, e.clientY);
         setOpenId(cur => (cur === id ? null : id));
     }, []);
 

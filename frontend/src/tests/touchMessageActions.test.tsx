@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mountAppDialogs } from './appDialogsHost';
-import { BAR_ARMS_AFTER_MS, opensActionsOnTap, pressBeganIn, trackPressStarts, useTouchMessageActions } from '../components/touchMessageActions';
+import { BAR_ARMS_AFTER_MS, BAR_ARMS_IN_PLACE_MS, SAME_PLACE_PX, noteBarOpened, opensActionsOnTap, pressBeganIn, trackPressStarts, useTouchMessageActions } from '../components/touchMessageActions';
 
 const ME = 1;
 const h = vi.hoisted(() => ({ hoverNone: false, rows: [] as Record<string, unknown>[] }));
@@ -112,11 +112,12 @@ async function mountChat() {
 
 /** One press as Chromium delivers a tap: pointerdown and pointerup on what was under the finger,
  *  then a click hit-tested (after the hover moved) on `clicked`. */
-async function tap(pressed: Element, clicked: Element = pressed) {
+async function tap(pressed: Element, clicked: Element = pressed, at: { x: number; y: number } = { x: 0, y: 0 }) {
+    const where = { bubbles: true, cancelable: true, composed: true, clientX: at.x, clientY: at.y };
     await act(async () => {
-        pressed.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, composed: true }));
-        pressed.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, composed: true }));
-        clicked.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail: 1 }));
+        pressed.dispatchEvent(new MouseEvent('pointerdown', where));
+        pressed.dispatchEvent(new MouseEvent('pointerup', where));
+        clicked.dispatchEvent(new MouseEvent('click', { ...where, detail: 1 }));
     });
     await settle();
 }
@@ -217,17 +218,29 @@ describe('where nothing hovers, a tap on the message opens its bar', () => {
         h.hoverNone = true;
         let clock = 10_000;
         vi.spyOn(performance, 'now').mockImplementation(() => clock);
-        await mountChat();
-        await tap(words('m8'));
-        expect(open('m8')).toBe(true);
-        clock += BAR_ARMS_AFTER_MS - 150;   // the thumb nudges the list again, where the bar now is
-        await tap(button('m8', 'Reply'));
-        expect(replying(), 'a nudge on a bar that opened under it').toBeNull();
-        await tap(button('m8', 'Quote'));
-        expect(composer()!.value, 'nor quoted').toBe('');
-        clock += 400;                        // CONTROL: the bar has been there a moment: a choice
-        await tap(button('m8', 'Reply'));
-        expect(replying()?.textContent).toContain('bob');
+        try {
+            await mountChat();
+            const thumb = { x: 300, y: 200 };
+            const elsewhere = { x: 300 - SAME_PLACE_PX - 10, y: 200 };
+            await tap(words('m8'), words('m8'), thumb);
+            expect(open('m8')).toBe(true);
+            clock += BAR_ARMS_AFTER_MS - 150;   // the thumb nudges the list again, where the bar now is
+            await tap(button('m8', 'Reply'), button('m8', 'Reply'), thumb);
+            expect(replying(), 'a nudge on a bar that opened under it').toBeNull();
+            await tap(button('m8', 'Quote'), button('m8', 'Quote'), elsewhere);
+            expect(composer()!.value, 'nor quoted, even a finger-width off').toBe('');
+            clock += 600;                        // past the short window, the thumb resting there again
+            await tap(button('m8', 'Reply'), button('m8', 'Reply'), thumb);
+            expect(replying(), 'a pause and the same place again').toBeNull();
+            await tap(button('m8', 'Quote'), button('m8', 'Quote'), elsewhere);
+            expect(composer()!.value, 'CONTROL: aimed a finger-width away after a moment: a choice').toContain('and another thing');
+            clock = 10_000 + BAR_ARMS_IN_PLACE_MS + 50;
+            await tap(button('m8', 'Reply'), button('m8', 'Reply'), thumb);
+            expect(replying()?.textContent, 'CONTROL: the same place once the bar has been there a while').toContain('bob');
+        } finally {
+            // The tracker is the document's, for the whole file: forget this bar's opening.
+            noteBarOpened(document, NaN, NaN, -Infinity);
+        }
     });
 
     it('a click in a portal the row renders (a picture viewer, a picker) opens nothing on the row', async () => {
