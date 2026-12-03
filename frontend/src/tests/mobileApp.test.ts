@@ -224,9 +224,8 @@ describe('keep-alive reason merging', () => {
         // JS is no longer the only writer of the native reason state — the
         // wake doorbell starts the service too. `pushed` is a claim about the
         // past, so without this repair a divergence is PERMANENT: every later
-        // push is deduped against a state that no longer exists, and
-        // setControlKeepAlive early-returns while the session's own view is
-        // unchanged. Foreground return is the one moment an FGS start is
+        // push is deduped against a state that no longer exists, including a
+        // setter called with the session's unchanged view. Foreground return is the one moment an FGS start is
         // always legal, so it is where the truth gets re-asserted.
         //
         // A geofence-ONLY state is used because `installMobileNav` listeners
@@ -334,6 +333,24 @@ describe('a fresh page declares the keep-alive state even when nothing is wanted
         m.setNotifyKeepAlive(true);
         await tick(0);
         expect(keepAliveCalls()).toEqual([{ ...ALL_OFF, notify: true }]);
+    });
+
+    it('a first declaration the OS refused still leaves the all-off to go out', async () => {
+        // A page that boots hidden: its first push (a reason) is refused, the
+        // reason then goes, and the page still owes the native side "nothing".
+        const m = await freshModule();
+        m.installMobileNav();          // consumeLaunchNav proves the plugin usable
+        await tick(0);
+        h.reject = true;
+        m.setControlKeepAlive(true);
+        await tick(0);
+        h.reject = false;
+        expect(m.mobileAppAvailable(), 'a refusal after proof is not "old APK"').toBe(true);
+        m.setControlKeepAlive(false);
+        await tick(0);
+        expect(keepAliveCalls(), 'not yet: still inside the window').toEqual([{ ...ALL_OFF, control: true }]);
+        await tick(m.KEEP_ALIVE_BOOT_SETTLE_MS);
+        expect(keepAliveCalls()).toEqual([{ ...ALL_OFF, control: true }, ALL_OFF]);
     });
 
     it('a reason that came and went inside the window ends all-off, declared', async () => {

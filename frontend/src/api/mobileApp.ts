@@ -173,8 +173,15 @@ let inFlight = false;
  * (taskPlaces.ts; App.tsx's sign-in effect starts it), and sending
  * "nothing" first would stop a geofence-only service and start it again a
  * moment later (and, on a page that boots hidden, the restart may be
- * refused). Any reason declared meanwhile goes out at once and replaces the
- * stale state natively by itself.
+ * refused). Any reason declared meanwhile goes out at once and, once the
+ * native side accepts it, replaces the stale state by itself. A declaration
+ * the OS refuses (a page that boots hidden) leaves the previous page's
+ * reasons in place until the app is next in front, where the visibility
+ * repair in installMobileNav re-declares; that was so before this too. The
+ * one thing the window can do that the old code did not: if the geofence
+ * reason takes longer than the window to arrive (or its native round trip
+ * fails), the all-off goes out first and a geofence-only service is stopped,
+ * then started again when the reason comes.
  */
 let declared = false;
 let bootTimer: ReturnType<typeof setTimeout> | null = null;
