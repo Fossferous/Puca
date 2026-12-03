@@ -5,7 +5,7 @@
  * hold/consume/defer cycle that carries widget buttons and notification taps
  * into a Chat component that mounts seconds after launch.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
     platform: 'android',
@@ -277,6 +277,73 @@ describe('keep-alive reason merging', () => {
         m.setNotifyKeepAlive(true);
         await settle();
         expect(h.calls, 'no further native calls after the APK proved old').toEqual([]);
+    });
+});
+
+describe('a fresh page declares the keep-alive state even when nothing is wanted', () => {
+    // The native service outlives the page. A reload (an OTA apply, a WebView
+    // restart, a renderer crash) starts this module again with every reason
+    // false while the service runs on with what the PREVIOUS page declared;
+    // the setters used to return early on "no change", so a page whose wanted
+    // state was all-off never told the native side anything, and "Connected"
+    // ran on with "Deliver in the background" switched off (2026-12-03, the
+    // debug APK on an emulator; e2e/android-keepalive-off-live.mjs).
+    const ALL_OFF = { control: false, notify: false, geofence: false, voice: false };
+    const keepAliveCalls = () => h.calls.filter(c => 'setKeepAlive' in c).map(c => c.setKeepAlive);
+    const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('the switch off at start: ONE all-off declaration, once the start has settled', async () => {
+        const m = await freshModule();
+        m.setNotifyKeepAlive(false);   // App.tsx at start, the switch stored off
+        await tick(0);
+        expect(keepAliveCalls(), 'nothing yet: the geofence reason may still be on its way').toEqual([]);
+        await tick(m.KEEP_ALIVE_BOOT_SETTLE_MS);
+        expect(keepAliveCalls()).toEqual([ALL_OFF]);
+        // Declared once; the same value again (every settings save) is deduped.
+        m.setNotifyKeepAlive(false);
+        m.setVoiceKeepAlive(false);
+        await tick(m.KEEP_ALIVE_BOOT_SETTLE_MS * 2);
+        expect(keepAliveCalls()).toEqual([ALL_OFF]);
+    });
+
+    it('signed out at start (no reasons at all) declares all-off the same way', async () => {
+        const m = await freshModule();
+        m.setNotifyKeepAlive(false);
+        m.setControlKeepAlive(false);
+        m.setGeofenceKeepAlive(false);
+        await tick(m.KEEP_ALIVE_BOOT_SETTLE_MS);
+        expect(keepAliveCalls(), 'one timer, one declaration').toEqual([ALL_OFF]);
+    });
+
+    it('a reason arriving inside the window goes out at once and no all-off is sent (no stop then start)', async () => {
+        const m = await freshModule();
+        m.setNotifyKeepAlive(false);
+        await tick(400);
+        m.setGeofenceKeepAlive(true);  // taskPlaces, after its native round trip
+        await tick(0);
+        expect(keepAliveCalls()).toEqual([{ ...ALL_OFF, geofence: true }]);
+        await tick(m.KEEP_ALIVE_BOOT_SETTLE_MS * 2);
+        expect(keepAliveCalls(), 'the geofence-only service was never told to stop').toEqual([{ ...ALL_OFF, geofence: true }]);
+    });
+
+    it('the switch ON at start still declares at once, with no wait', async () => {
+        const m = await freshModule();
+        m.setNotifyKeepAlive(true);
+        await tick(0);
+        expect(keepAliveCalls()).toEqual([{ ...ALL_OFF, notify: true }]);
+    });
+
+    it('a reason that came and went inside the window ends all-off, declared', async () => {
+        const m = await freshModule();
+        m.setVoiceKeepAlive(true);
+        await tick(0);
+        m.setVoiceKeepAlive(false);
+        await tick(0);
+        await tick(m.KEEP_ALIVE_BOOT_SETTLE_MS * 2);
+        expect(keepAliveCalls()).toEqual([{ ...ALL_OFF, voice: true }, ALL_OFF]);
     });
 });
 

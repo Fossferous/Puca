@@ -93,6 +93,7 @@ const PLAYWRIGHT_MODULES = new Set(['@playwright/test', 'playwright', 'playwrigh
  */
 const EMULATOR = "the debug APK's WebView on a HEADLESS emulator, whose sound is the emulator's: the header has it started -no-window -no-audio, and the script refuses any serial but emulator-NNNN";
 const ATTACHED = {
+    'e2e/android-keepalive-off-live.mjs': { count: 1, why: EMULATOR },
     'e2e/android-camera-flip-live.mjs': { count: 1, why: EMULATOR },
     'e2e/android-control-live.mjs': { count: 1, why: EMULATOR },
     'e2e/android-phone-sweep-live.mjs': { count: 2, why: EMULATOR },

@@ -153,9 +153,47 @@ let pushed: string | null = null;      // last state the native side ACCEPTED
 let refusedKey: string | null = null;  // last state the native side REFUSED
 let inFlight = false;
 
+/**
+ * Has this page told the native side anything yet?
+ *
+ * The service OUTLIVES the page: a reload (an OTA apply, a WebView restart, a
+ * renderer crash) starts this module again with every reason false while the
+ * service runs on with whatever the PREVIOUS page declared. The setters used
+ * to return early on "no change", and on a fresh page the wanted state for a
+ * user with background delivery switched off IS no change from the module's
+ * all-false start, so that page never said a word: the "Connected" service
+ * and its notification ran on with the switch off (found 2026-12-03 on the
+ * debug APK), and a reload in the middle of a call or a device session would
+ * leave the microphone foreground type and the CPU wake lock held for a call
+ * that no longer exists. So the page's FIRST declaration always goes out,
+ * all-false included.
+ *
+ * An all-false first declaration waits KEEP_ALIVE_BOOT_SETTLE_MS: the
+ * geofence reason is declared only after an async native round trip
+ * (taskPlaces.ts; App.tsx's sign-in effect starts it), and sending
+ * "nothing" first would stop a geofence-only service and start it again a
+ * moment later (and, on a page that boots hidden, the restart may be
+ * refused). Any reason declared meanwhile goes out at once and replaces the
+ * stale state natively by itself.
+ */
+let declared = false;
+let bootTimer: ReturnType<typeof setTimeout> | null = null;
+export const KEEP_ALIVE_BOOT_SETTLE_MS = 3000;
+
 function pushKeepAlive(): void {
     if (!android() || usable === false) return;
     const key = `${controlReason}|${notifyReason}|${geofenceReason}|${voiceReason}`;
+    const anyReason = controlReason || notifyReason || geofenceReason || voiceReason;
+    if (!declared && !anyReason) {
+        if (bootTimer === null) {
+            bootTimer = setTimeout(() => {
+                bootTimer = null;
+                declared = true;
+                pushKeepAlive();
+            }, KEEP_ALIVE_BOOT_SETTLE_MS);
+        }
+        return;
+    }
     // A key the native side just refused is NOT retried until something
     // changes. Without the refusedKey guard, a rejection (Android refusing a
     // foreground-service start from the background, the expected case on
@@ -169,7 +207,11 @@ function pushKeepAlive(): void {
     inFlight = true;
     const sent = key;
     void App.setKeepAlive({ control: controlReason, notify: notifyReason, geofence: geofenceReason, voice: voiceReason })
-        .then(() => { usable = true; pushed = sent; refusedKey = null; })
+        .then(() => {
+            usable = true; pushed = sent; refusedKey = null;
+            declared = true;
+            if (bootTimer !== null) { clearTimeout(bootTimer); bootTimer = null; }
+        })
         .catch(() => {
             // Old APK (no plugin — permanent), or a background-start refusal
             // (transient). Both stop retrying THIS state; only the first
@@ -187,15 +229,16 @@ function pushKeepAlive(): void {
 
 /** Declared by the device-session layer: is any session active right now? */
 export function setControlKeepAlive(active: boolean): void {
-    if (controlReason === active) return;
     controlReason = active;
-    pushKeepAlive();
+    pushKeepAlive();   // dedupes by itself; see `declared`
 }
 
 /** Declared by settings: has the user opted into background delivery? */
 export function setNotifyKeepAlive(on: boolean): void {
-    if (notifyReason === on) return;
     notifyReason = on;
+    // No "unchanged" early return: pushKeepAlive dedupes against what the
+    // native side ACCEPTED, and an unchanged value on a fresh page is exactly
+    // the declaration that page still owes it (see `declared`).
     pushKeepAlive();
 }
 
@@ -203,9 +246,8 @@ export function setNotifyKeepAlive(on: boolean): void {
  *  The service adds the FGS location type for this reason (permission
  *  allowing) so the OS keeps feeding fixes while backgrounded. */
 export function setGeofenceKeepAlive(on: boolean): void {
-    if (geofenceReason === on) return;
     geofenceReason = on;
-    pushKeepAlive();
+    pushKeepAlive();   // dedupes by itself; see `declared`
 }
 
 /**
@@ -217,9 +259,8 @@ export function setGeofenceKeepAlive(on: boolean): void {
  * eligible, i.e. before the user switches away.
  */
 export function setVoiceKeepAlive(on: boolean): void {
-    if (voiceReason === on) return;
     voiceReason = on;
-    pushKeepAlive();
+    pushKeepAlive();   // dedupes by itself; see `declared`
 }
 
 /** Re-send the CURRENT state even though it hasn't changed. A permission
@@ -944,8 +985,8 @@ export function installMobileNav(): void {
         // native side last ACCEPTED, which is a claim about the past; if
         // anything moved it since, every later push is deduped against a state
         // that no longer exists and the divergence is PERMANENT (nothing else
-        // re-triggers: setControlKeepAlive early-returns while the session's
-        // own view is unchanged).
+        // re-triggers: a setter called with the session's unchanged view is
+        // deduped against that stale `pushed`).
         //
         // Foreground return is the repair point: the one moment a
         // foreground-service start is always legal, and the only moment the
