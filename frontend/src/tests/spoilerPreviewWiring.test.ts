@@ -22,9 +22,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const stripComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
 const CHAT = stripComments(readFileSync(join(here, '..', 'components', 'Chat.tsx'), 'utf8'));
 
-/** The toast for a direct message: `pushMessageToast({ title: from, body: ... })`. */
+/** The toast for a direct message: `pushMessageToast({ title: from, body: ..., conversation })`. */
 const toastBody = (code: string): string | null => {
-    const m = /decryptDMContent\([^)]*\)\s*\.then\(body => pushMessageToast\(\{\s*title: from,\s*body: ([^\n]+?),?\s*\}\)\)/.exec(code);
+    const m = /decryptDMContent\([^)]*\)\s*\.then\(body => pushMessageToast\(\{\s*title: from,\s*body: ([^\n]+?),?(?:\s*[A-Za-z]+,?)*\s*\}\)\)/.exec(code);
     return m ? m[1] : null;
 };
 

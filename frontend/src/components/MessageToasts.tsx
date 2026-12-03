@@ -9,18 +9,20 @@
  * failures. Messages need a stack, a click target, and an optional body (DMs
  * only — channel notifications are content-free by design, E2EE).
  *
+ * One card per message, except for a pile landing as the app comes back: then
+ * a conversation's messages share one card that counts them
+ * (messageToastStack.ts, the owner's "screen filled with popups" report).
+ *
  * Portaled for the same reason Toast is: `overflow: hidden` containers and
  * the mobile sidebar's transform trap `position: fixed` children.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { setMessageToastSink, type MessageToastInput } from './messageToastBus';
+import { setMessageToastSink } from './messageToastBus';
+import { currentReturn, placeToast, settlingAfterReturn, watchAppReturns, type StackItem } from './messageToastStack';
+import { onPaintResumed } from '../api/pagePainting';
 import { CloseIcon } from './Icons';
 import './Toast.css';
-
-interface MessageToastItem extends MessageToastInput {
-    id: number;
-}
 
 let seq = 0;
 
@@ -28,21 +30,59 @@ const TOAST_LIFETIME_MS = 6_000;
 const MAX_STACK = 4;
 
 export function MessageToasts() {
-    const [items, setItems] = useState<MessageToastItem[]>([]);
+    const [items, setItems] = useState<StackItem[]>([]);
+    // The stack as last placed, read synchronously by the sink: two pushes in
+    // one tick (a burst) must each see the other, which a functional update's
+    // deferred callback would not let the timer bookkeeping below do.
+    const itemsRef = useRef<StackItem[]>([]);
+    const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
 
     useEffect(() => {
+        const live = timers.current;
+        const set = (next: StackItem[]) => {
+            itemsRef.current = next;
+            setItems(next);
+            // A card pushed off the top of the stack takes its timer with it.
+            for (const [id, t] of live) {
+                if (!next.some(i => i.id === id)) { clearTimeout(t); live.delete(id); }
+            }
+        };
+        const stopWatching = watchAppReturns(onPaintResumed);
         setMessageToastSink((t) => {
-            const id = ++seq;
-            setItems(prev => [...prev.slice(-(MAX_STACK - 1)), { ...t, id }]);
+            const now = Date.now();
+            const placed = placeToast(itemsRef.current, t, {
+                now,
+                settling: settlingAfterReturn(now),
+                ret: currentReturn(),
+                nextId: () => ++seq,
+                maxStack: MAX_STACK,
+            });
+            set(placed.items);
             // Timer armed at push, not at render: the stack re-renders as
             // siblings come and go and must not reset lifetimes (see Toast's
-            // dismissRef note for the failure mode this avoids).
-            setTimeout(() => setItems(prev => prev.filter(i => i.id !== id)), TOAST_LIFETIME_MS);
+            // dismissRef note for the failure mode this avoids). A card that
+            // a pile landing on a return joined starts over.
+            const id = placed.armId;
+            clearTimeout(live.get(id));
+            live.set(id, setTimeout(() => {
+                live.delete(id);
+                set(itemsRef.current.filter(i => i.id !== id));
+            }, TOAST_LIFETIME_MS));
         });
-        return () => setMessageToastSink(null);
+        return () => {
+            setMessageToastSink(null);
+            stopWatching();
+            for (const t of live.values()) clearTimeout(t);
+            live.clear();
+        };
     }, []);
 
-    const drop = (id: number) => setItems(prev => prev.filter(i => i.id !== id));
+    const drop = (id: number) => {
+        clearTimeout(timers.current.get(id));
+        timers.current.delete(id);
+        itemsRef.current = itemsRef.current.filter(i => i.id !== id);
+        setItems(itemsRef.current);
+    };
 
     if (items.length === 0) return null;
     return createPortal(

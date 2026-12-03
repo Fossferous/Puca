@@ -96,6 +96,7 @@ const ATTACHED = {
     'e2e/android-camera-flip-live.mjs': { count: 1, why: EMULATOR },
     'e2e/android-control-live.mjs': { count: 1, why: EMULATOR },
     'e2e/android-phone-sweep-live.mjs': { count: 2, why: EMULATOR },
+    'e2e/android-reopen-toasts-live.mjs': { count: 1, why: EMULATOR },
     'e2e/android-reply-scroll-live.mjs': { count: 1, why: EMULATOR },
     'e2e/android-shade-keys-live.mjs': { count: 1, why: EMULATOR },
     'e2e/android-share-live.mjs': { count: 1, why: EMULATOR },
