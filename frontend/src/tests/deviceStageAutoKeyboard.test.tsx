@@ -58,6 +58,8 @@ const h = vi.hoisted(() => ({
     storage: new Map<string, string>(),
     /** The <video>'s intrinsic width: 0 = no frame has arrived yet. */
     videoW: 1920,
+    /** The Android app (isAndroidApp); false plays an iPhone. */
+    android: true,
 }));
 
 vi.mock('../api/devices/session', () => ({
@@ -101,7 +103,7 @@ vi.mock('../api/devices/tunnel', () => ({
 vi.mock('../api/devices/chords', () => ({ sendChord: () => true }));
 vi.mock('../api/platform', async (importOriginal) => {
     const real = await importOriginal<typeof import('../api/platform')>();
-    return { ...real, isMobile: () => true, isTauri: () => false };
+    return { ...real, isMobile: () => true, isTauri: () => false, isAndroidApp: () => h.android };
 });
 vi.mock('../api/keyboardInset', () => ({
     currentKeyboardInset: () => h.inset,
@@ -1041,12 +1043,47 @@ describe("a keyboard put away under the open bar lets go of the field (Chromium'
         expect(h.showMobileKeyboard, 'no raise of ours either').not.toHaveBeenCalled();
     });
 
-    it('the app going away with the keyboard (no close for the stage) lets go of it too', async () => {
+    it('the app going away: nothing is let go while it is away; back with the keyboard still down, it lets go', async () => {
         await typingWithTheKeyboardUp();
-        await act(async () => { window.dispatchEvent(new Event('blur')); });
-        await ime(false);
-        await settle();
-        expect(document.activeElement, 'coming back, no focused field waits for the first tap').not.toBe(field());
+        let state: DocumentVisibilityState = 'hidden';
+        const vis = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state);
+        try {
+            await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+            await ime(false);
+            await settle();
+            expect(document.activeElement, 'away, the fall is not a put-away').toBe(field());
+            state = 'visible';
+            await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+            await settle();
+            expect(document.activeElement, 'back with no keyboard: no focused field waits for the first tap').not.toBe(field());
+        } finally { vis.mockRestore(); }
+    });
+
+    it('the keyboard switcher (the window loses its focus): kept, and typing goes on when the keyboard comes back', async () => {
+        await typingWithTheKeyboardUp();
+        let focused = false;
+        const hf = vi.spyOn(document, 'hasFocus').mockImplementation(() => focused);
+        try {
+            await ime(false);
+            await settle();
+            await settle();
+            expect(document.activeElement, 'the picker over the app is not a put-away').toBe(field());
+            focused = true;
+            await act(async () => { window.dispatchEvent(new Event('focus')); });
+            await ime(true);                         // the chosen keyboard comes up
+            await settle();
+            expect(document.activeElement, 'the new keyboard has the field to type into').toBe(field());
+        } finally { hf.mockRestore(); }
+    });
+
+    it('CONTROL: on an iPhone (no tap rule; its keyboard reading can drop while up) nothing is let go', async () => {
+        h.android = false;
+        try {
+            await typingWithTheKeyboardUp();
+            await ime(false);
+            await settle();
+            expect(document.activeElement).toBe(field());
+        } finally { h.android = true; }
     });
 
     it('CONTROL: a dip shorter than the settle (a rotation re-laying the keyboard out) keeps it', async () => {

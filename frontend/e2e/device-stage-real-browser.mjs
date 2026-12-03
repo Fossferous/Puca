@@ -564,11 +564,13 @@ async function resized(at, label, { zoomFirst = false, answerNoCaret = false } =
         await page.waitForTimeout(500);
     }
     const before = (await imeState(page)).t;
-    await tap(await kbButton(page));
-    await page.waitForTimeout(500);
+    // The WebView shortened as the keyboard comes up, in the same moment (the
+    // stand-in's own raise reports a keyboard laid over the page; the reading
+    // the resized WebView sends follows it at once).
     await page.setViewportSize({ width: 390, height: 844 - 354 });
+    await tap(await kbButton(page));
     await page.evaluate(() => window.__ime.emit({ visible: true, topPx: 1470, viewHeightPx: 1470 }));
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(1300);
     const o2 = { o, page, tap, drag, before };
     return o2;
 }

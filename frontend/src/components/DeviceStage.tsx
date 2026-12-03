@@ -298,8 +298,9 @@ const HOP_ARROW_OBSTACLES = '.device-stage-virtual-mouse, .device-stage-paused, 
  *  host and a non-Windows host. All silent, and all still deserve a readable
  *  band. A current agent is never silent: it answers `track on` at once with
  *  the caret's state, `vis:false` where it finds none (RuneLite, an elevated
- *  window it may not query), and the pointer does not stand in for that (the
- *  camera effect says why). */
+ *  window it may not query), and over a WebView shortened for the keyboard the
+ *  pointer does not stand in for that (the camera effect says why and where
+ *  it still does). */
 const CARET_REPORT_GRACE_MS = 500;
 
 /** The pan clamp, shared by the pinch, wheel and follow-cursor writers so
@@ -1245,7 +1246,8 @@ export function DeviceStage() {
         // still tracks the finger (the lockstep guarantee is untouched); only the
         // CAMERA yields, because two cameras both panning the same viewport
         // produce a picture that answers to neither. Only while it has
-        // something to place: with no caret it does nothing (caretReportRef).
+        // something to place (caretReportRef: a measured caret, or the pointer
+        // stand-in's aim); a report of no caret forgets the caret it held.
         if (caretActiveRef.current && caretReportRef.current !== null) return;
         if (!followCursorRef.current) return;
         if (activePointers.current.size >= 2) return; // a pinch/pan owns the viewport
@@ -2211,6 +2213,10 @@ export function DeviceStage() {
     const [caretBand, setCaretBand] = useState<{ top: number; bottom: number } | null>(null);
     /** The window with the keyboard down, at its width (noteRestViewport). */
     const restViewportRef = useRef<{ w: number; h: number } | null>(null);
+    /** The WebView was shortened for the keyboard (viewportShrunkForIme): the
+     *  keyboard then covers none of the picture. Read by the pointer
+     *  stand-in below, which is only for a keyboard laid OVER the picture. */
+    const imeShrunkRef = useRef(false);
     useEffect(() => {
         // videoBox is both a value and the TRIGGER: the surface rect changes on
         // rotation and when the picture first gets a size, and nothing else
@@ -2224,6 +2230,7 @@ export function DeviceStage() {
         const now = { w: window.innerWidth, h: window.innerHeight };
         restViewportRef.current = noteRestViewport(restViewportRef.current, now);
         const shrunk = viewportShrunkForIme(restViewportRef.current, now, kbInset.visible);
+        imeShrunkRef.current = shrunk;
         const next = caretBandFrom(rect, keyBarH, kbInset.top, shrunk);
         // A MEASUREMENT of the laid-out surface (the "synchronise with an
         // external system" case); the compare below makes it converge in one
@@ -2363,7 +2370,8 @@ export function DeviceStage() {
     // picture and the stage went black when a text field was tapped
     // ("selecting a text field sometimes shows all black"). Those now yield
     // only while the camera has a caret to place (caretReportRef), so the
-    // same holds for a camera with a band and nothing to aim at.
+    // same holds for a camera with a band and nothing to aim at, and for one
+    // whose last caret has gone (accept forgets it).
     //
     // TWO STATES, then. `typingViewActive` is the typing bout itself — what
     // the pre-typing view is captured at and given back at the end of, and
@@ -2511,8 +2519,19 @@ export function DeviceStage() {
             // sits on the line of a text box that no longer has the focus.
             // No report disarms the pointer fallback by what it says; the host
             // having answered at all does (below).
+            //
+            // It also forgets the caret it held: the view stays where it is
+            // (nothing re-solves until a report is kept here), but a re-layout
+            // (the effect on caretBand / videoBox) must not fly back to a text
+            // box that no longer has the focus, and follow-the-cursor and the
+            // box re-clamp, which stand down only while there is a caret to
+            // place, take over again (review of the 2026-12-03 change: typing
+            // in an editor, then a click into RuneLite with the keyboard up).
             if (!isMeasuredCaret(r)) {
                 caretNowMeasuredRef.current = false;
+                // (Only a caret: the pointer stand-in's aim, src null, stays.)
+                const held = caretReportRef.current;
+                if (held && isMeasuredCaret(held)) caretReportRef.current = null;
                 return;
             }
             caretNowMeasuredRef.current = true;
@@ -2546,11 +2565,18 @@ export function DeviceStage() {
         const known = lastCaretRef.current;
         if (known && (known.mon === null || known.mon === activeMonitorRef.current)) accept(known);
 
+        /** The host answered and reported no caret, and the keyboard covers
+         *  none of the picture (a WebView shortened for it): the case where
+         *  the pointer stand-in has nothing to show and only takes the view
+         *  away (see "ONLY FOR A HOST THAT HAS SAID NOTHING" below). */
+        const answeredOverNothing = () => caretHostAnsweredRef.current && imeShrunkRef.current;
+
         // NOBODY ANSWERED — see CARET_REPORT_GRACE_MS. Disarmed by a
-        // measured caret, and by the host answering at all (below).
+        // measured caret, and, over a shortened WebView, by the host
+        // answering at all (below).
         caretGraceRef.current = window.setTimeout(() => {
             caretGraceRef.current = null;
-            if (caretSawCaretRef.current !== 0 || caretHostAnsweredRef.current) return;
+            if (caretSawCaretRef.current !== 0 || answeredOverNothing()) return;
             caretAimPendingRef.current = false;
             caretPlaceOnAim();
         }, CARET_REPORT_GRACE_MS);
@@ -2579,9 +2605,18 @@ export function DeviceStage() {
         // one comes, moves it as ever. The cost: no stand-in either for a host
         // that answers but cannot see into the window (an elevated one, for a
         // user-flavour agent).
+        //
+        // AND ONLY WHERE THE KEYBOARD COVERS NONE OF THE PICTURE: a WebView
+        // shortened for it (Android 14 and older, the owner's phone), where
+        // the whole picture is laid out above the keyboard. Where the keyboard
+        // is laid OVER the picture (Android 15 and later, edge to edge) the
+        // stand-in's placement, with its clamp that may leave room below the
+        // picture, is the only way to lift the bottom rows (RuneLite's chat
+        // line) above the keyboard: a pinch and follow-the-cursor use the
+        // plain clamp. There it stands in as before (review of the change).
         caretOnAimRef.current = () => { caretAimPendingRef.current = true; };
         caretOnTypeRef.current = () => {
-            if (caretHostAnsweredRef.current) return;
+            if (answeredOverNothing()) return;
             if (caretNowMeasuredRef.current || !caretAimPendingRef.current) return;
             caretAimPendingRef.current = false;
             caretPlaceOnAim();
