@@ -4,6 +4,35 @@ User-facing changes per release, newest first. The desktop updater shows the
 one-line summary; this file is the full story. Versions follow
 `frontend/src-tauri/tauri.conf.json`.
 
+## 0.9.874 — 2026-12-03
+
+RuneLite clicks from a phone no longer bring the keyboard back, and reopening the mobile app no longer floods it with message popups
+### Fixed
+
+- **Coming back to the app no longer fills the screen with message pop-ups.**
+  When several messages arrived while the phone was away and reached the app
+  only as it came back, all at once, each one drew its own card ("<name> sent
+  a message", four on screen at once) and played its own blip, for messages
+  Android had already notified about. For 30 seconds after the app comes
+  back, messages of one conversation that land within a second and a half of
+  each other now share one card that counts them ("5 new messages") and blip
+  once. Messages arriving any other way still get a card each, as before. A
+  web change: it reaches phones with the app's next update, no new APK needed.
+- **Clicking on a game from a phone no longer brings the keyboard up.** In
+  remote control on Android, once the keyboard had been put away with Back
+  while the keyboard bar was still open, the next tap on the picture or the
+  mouse pad brought it straight back, often over the very place you were
+  clicking (seen in RuneLite). The bar now lets go of its text field when the
+  keyboard stays down; Tap to type or the keyboard button brings it back.
+  Arrives with the app's over-the-air update: no new APK, nothing on the PC.
+- **Typing follows the text caret again on older Android phones.** On Android
+  14 and older, where the app shrinks for the keyboard, the picture did not
+  follow the text caret while you typed, and in an app with no caret to follow
+  (RuneLite and other Java games) it could jump to the mouse pointer or lose
+  the zoom you had set. The caret is now followed there, and with no caret the
+  view stays where you put it while you type, still following the mouse
+  pointer.
+
 ## 0.9.873 — 2026-11-30
 
 Scrolling on a phone no longer replies to or quotes a message by itself
