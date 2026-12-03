@@ -76,7 +76,7 @@ release, never edit by hand.
 | color-name@1.1.4 | MIT | git@github.com:colorjs/color-name |
 | commander@12.1.0 | MIT | https://github.com/tj/commander.js |
 | cookie@1.1.1 | MIT | jshttp/cookie |
-| cross-spawn@7.0.6 | MIT | git@github.com:moxystudio/node-cross-spawn |
+| cross-spawn@7.1.2 | MIT | git@github.com:moxystudio/node-cross-spawn |
 | csstype@3.2.3 | MIT | https://github.com/frenic/csstype |
 | debug@4.4.3 | MIT | git://github.com/debug-js/debug |
 | define-lazy-prop@2.0.0 | MIT | sindresorhus/define-lazy-prop |
@@ -118,8 +118,8 @@ release, never edit by hand.
 | plist@3.1.1 | MIT | git://github.com/TooTallNate/node-plist |
 | prompts@2.4.2 | MIT | terkelg/prompts |
 | react-dom@19.2.8 | MIT | https://github.com/react/react |
-| react-router-dom@7.18.3 | MIT | https://github.com/remix-run/react-router |
-| react-router@7.18.3 | MIT | https://github.com/remix-run/react-router |
+| react-router-dom@7.18.7 | MIT | https://github.com/remix-run/react-router |
+| react-router@7.18.7 | MIT | https://github.com/remix-run/react-router |
 | react@19.2.8 | MIT | https://github.com/react/react |
 | readable-stream@3.6.2 | MIT | git://github.com/nodejs/readable-stream |
 | rimraf@6.1.4 | BlueOak-1.0.0 | git@github.com:isaacs/rimraf |
@@ -130,7 +130,7 @@ release, never edit by hand.
 | sdp-transform@2.15.0 | MIT | clux/sdp-transform |
 | sdp@3.2.2 | MIT | https://github.com/fippo/sdp |
 | semver@7.7.3 | ISC | https://github.com/npm/node-semver |
-| set-cookie-parser@2.7.2 | MIT | nfriedly/set-cookie-parser |
+| set-cookie-parser@2.7.3 | MIT | nfriedly/set-cookie-parser |
 | shebang-command@2.0.0 | MIT | kevva/shebang-command |
 | shebang-regex@3.0.0 | MIT | sindresorhus/shebang-regex |
 | signal-exit@3.0.7 | ISC | https://github.com/tapjs/signal-exit |
@@ -142,7 +142,7 @@ release, never edit by hand.
 | string_decoder@1.3.0 | MIT | git://github.com/nodejs/string_decoder |
 | string-width@4.2.3 | MIT | sindresorhus/string-width |
 | strip-ansi@6.0.1 | MIT | chalk/strip-ansi |
-| tar@7.5.23 | BlueOak-1.0.0 | https://github.com/isaacs/node-tar |
+| tar@7.5.24 | BlueOak-1.0.0 | https://github.com/isaacs/node-tar |
 | through2@4.0.2 | MIT | https://github.com/rvagg/through2 |
 | tree-kill@1.2.2 | MIT | git://github.com/pkrumins/node-tree-kill |
 | tslib@2.8.1 | 0BSD | https://github.com/Microsoft/tslib |

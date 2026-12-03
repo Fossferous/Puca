@@ -33,19 +33,27 @@ npm audit --json          # the raw set
 npm ls <package> --all    # the path that pulls it in
 ```
 
-## Snapshot — 2026-11-17, from `frontend/package-lock.json`
+## Snapshot — 2026-12-03, from `frontend/package-lock.json`
 
-`npm audit` in `frontend/` reports nothing, at any severity, so the table has
-no rows. Every row of the previous snapshot (2026-09-16, `zod` added
-2026-10-24) was cleared by an update inside its parent's range, with no
-`overrides` entry: `@xmldom/xmldom` 0.9.12, `browserslist` 4.29.6, `js-yaml`
-4.3.2, `nanoid` 3.3.20, `postcss` 8.5.33, `tar` 7.5.23 and `zod` 4.6.7. The
-main and Notes web bundles built from that lock are byte for byte the ones
-built from the lock before it. The rows' reachability reasoning is in this
-file's history.
+Four packages were reported on 2026-12-03, all from advisories published after
+the 2026-11-17 snapshot. Three were cleared by an update inside their parents'
+ranges, with no `overrides` entry: `cross-spawn` 7.1.2 (GHSA-ghv9-86vm-4v8m,
+critical; through eslint and `@capacitor/cli`), `react-router` 7.18.7
+(GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj, GHSA-mjj8-rxh9-q8f5; the one that
+ships, through `react-router-dom`) and `ws` 8.23.1 (GHSA-37g9-w4hg-h9qr;
+through jsdom, tests only). The react-router three concern framework mode
+(the route manifest, the turbo-stream decoder, server-rendered meta refresh);
+the app uses the declarative router in the browser, so none was reachable, and
+the update takes them out of the bundle anyway.
+
+`tar` is the one row. Every fix is in tar 8.1.0, and `@capacitor/cli` (8.6.x,
+and 9.0.0, the newest) requires `tar ^7.5.3`, so no update inside its range
+clears it, and an override onto a major its caller was not written for is the
+liability the standing recommendation warns about.
 
 | Advisory | Package | Path | Ships to users? | Why it is not reachable | Re-evaluate when |
 |---|---|---|---|---|---|
+| GHSA-25mm-r35j-6hgm, GHSA-3wwj-8j6r-q339, GHSA-4pf9-5fpx-xmr6, GHSA-6wwr-g865-f46r, GHSA-72fp-85cc-g945, GHSA-7c32-79xj-j3jp, GHSA-98v3-7xjr-fg83, GHSA-9hmx-4f52-v64x, GHSA-ffhw-4r4q-5cwv, GHSA-gvrf-jx37-rjv5, GHSA-hqgx-p3r3-2cfg, GHSA-jmj2-9c5q-vw73, GHSA-mhqm-9wj8-w7r4, GHSA-mpg7-vg3p-wc3m, GHSA-p96f-8xj2-g85p, GHSA-qv2w-fc3h-pm27, GHSA-rgjp-p5j7-w36x, GHSA-wpwg-r92p-fjjh, GHSA-xm6h-2993-3ch9 | `tar` 7.5.24 | `@capacitor/cli` → `tar` | No: a build tool on the developer's machine | Every one is about an archive an attacker wrote. The CLI extracts only its own five templates in `node_modules/@capacitor/cli/assets/` (`android-template.tar.gz`, `capacitor-cordova-android-plugins.tar.gz`, `capacitor-cordova-ios-plugins.tar.gz`, `ios-pods-template.tar.gz`, `ios-spm-template.tar.gz`; `dist/util/template.js` and `dist/util/spm.js` are its only `tar` calls), part of the package whose bytes the lockfile's integrity hash pins | `@capacitor/cli` allows tar 8; it extracts an archive from anywhere but its own assets; or a tar advisory is about creating archives rather than reading them |
 
 ## Standing recommendation
 
@@ -56,7 +64,8 @@ not pin transitive dependencies to chase such a row — an override that
 outlives its advisory becomes its own liability.
 
 The one entry that shipped to users — `react-router-dom` in RSC mode
-(GHSA-qwww-vcr4-c8h2) — is gone: the app is on 7.18.3, past the fixed 7.18.2.
+(GHSA-qwww-vcr4-c8h2) — is gone: the app is on 7.18.7, past the fixed 7.18.2 (and past 7.18.5, which
+fixed the three of 2026-12-03).
 
 ## How to add a row
 
