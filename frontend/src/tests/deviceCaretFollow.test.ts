@@ -39,6 +39,7 @@ import {
     CARET_MIN_STRIP_PX, CARET_NO_KEYBOARD_STRIP_RATIO, CARET_PLACE_X, CARET_PLACE_Y,
     CARET_TARGET_LINE_PX,
     caretBandFrom, caretFollowTransform, clampPanTo, type Transform, type View,
+    IME_SHRINK_MIN_PX, noteRestViewport, viewportShrunkForIme,
 } from '../components/deviceZoomFollow';
 
 const BOX = { w: 390, h: 844 };
@@ -461,6 +462,53 @@ describe('the band itself — what the key bar and the keyboard leave visible', 
         // excludes it and the bottom inset must come out as zero.
         expect(caretBandFrom({ top: 0, bottom: 500, height: 500 }, 190, 844))
             .toEqual({ top: 190, bottom: 500 });
+    });
+
+    it('a window shortened for the keyboard makes the whole surface the band', () => {
+        // What the stage really lays out on such a phone: the surface starts
+        // BELOW the bar (its margin) and ends at the window's new bottom, so
+        // neither edge eats any of it (2026-12-03).
+        const between = { top: 190, bottom: 504, height: 314 };
+        expect(caretBandFrom(between, 190, 504), 'NEGATIVE CONTROL: unmeasured, it reads as no keyboard').toBeNull();
+        expect(caretBandFrom(between, 190, 504, true)).toEqual({ top: 0, bottom: 314 });
+        // The other rules still hold for it.
+        expect(caretBandFrom(between, 0, 504, true), 'the bar has not reported yet').toBeNull();
+        expect(caretBandFrom(between, 190, null, true), 'nothing has measured the keyboard').toBeNull();
+    });
+});
+
+describe('was the window shortened for the keyboard?', () => {
+    const at = (w: number, h: number) => ({ w, h });
+
+    it('the rest is the tallest the window has been at its width', () => {
+        let rest = noteRestViewport(null, at(390, 844));
+        rest = noteRestViewport(rest, at(390, 504));
+        expect(rest, 'the keyboard only takes height away').toEqual(at(390, 844));
+        expect(viewportShrunkForIme(rest, at(390, 504), true)).toBe(true);
+    });
+
+    it('an inset that says "down" read while the window is still short does not become the rest', () => {
+        // The inset and the re-layout arrive in either order.
+        let rest = noteRestViewport(null, at(390, 844));
+        rest = noteRestViewport(rest, at(390, 504));          // keyboard up
+        rest = noteRestViewport(rest, at(390, 504));          // "down", not re-laid out yet
+        rest = noteRestViewport(rest, at(390, 844));          // re-laid out
+        rest = noteRestViewport(rest, at(390, 504));          // up again
+        expect(viewportShrunkForIme(rest, at(390, 504), true)).toBe(true);
+    });
+
+    it('only with the keyboard up, by at least the bar, at the same width', () => {
+        const rest = at(390, 844);
+        expect(viewportShrunkForIme(rest, at(390, 504), false), 'the keyboard is down').toBe(false);
+        expect(viewportShrunkForIme(rest, at(390, 844 - IME_SHRINK_MIN_PX + 1), true), 'a URL bar sliding away').toBe(false);
+        expect(viewportShrunkForIme(rest, at(390, 844 - IME_SHRINK_MIN_PX), true)).toBe(true);
+        expect(viewportShrunkForIme(rest, at(844, 300), true), 'turned sideways: the old rest means nothing').toBe(false);
+        expect(viewportShrunkForIme(null, at(390, 504), true), 'never seen at rest').toBe(false);
+    });
+
+    it('a new width starts the rest again from the window as it is', () => {
+        const rest = noteRestViewport(at(390, 844), at(844, 390));
+        expect(rest).toEqual(at(844, 390));
     });
 });
 

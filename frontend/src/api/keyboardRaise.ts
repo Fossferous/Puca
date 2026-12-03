@@ -19,6 +19,15 @@
  *     the dance hides and re-shows an IME that IS up.
  */
 import { showMobileKeyboard } from './mobileApp';
+import { isAndroidApp } from './platform';
+
+/** Does this platform show the soft keyboard again on a tap anywhere while a
+ *  text field has the focus? Chromium on Android does (see "PARKED" in
+ *  DeviceStageMobileKeyboard.tsx): the Android app, and Chrome on Android for
+ *  the web app. */
+export function keyboardComesBackOnTap(): boolean {
+    return isAndroidApp() || (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent));
+}
 
 export async function raiseKeyboardOver(field: HTMLInputElement, imeVisible: boolean): Promise<void> {
     const wasFocused = document.activeElement === field;

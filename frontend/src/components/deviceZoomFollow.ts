@@ -237,6 +237,36 @@ export const CARET_FALLBACK_LINE_PX = 20;
  *  there — and zooming for it is worse than doing nothing. */
 export const CARET_NO_KEYBOARD_STRIP_RATIO = 0.85;
 
+/** A window this much shorter than it was at rest, at the same width, was
+ *  shortened for the keyboard. Less is a browser's URL bar sliding away; the
+ *  same bar keyboardInset.ts's visual-viewport tier uses (VV_MIN_COVER_PX). */
+export const IME_SHRINK_MIN_PX = 80;
+
+/**
+ * Was the window shortened for the soft keyboard? `rest` is the window's size
+ * with the keyboard down: the TALLEST seen at this width, because the keyboard
+ * can only take height away, and the inset and the re-layout arrive in either
+ * order (an inset saying "down" read while the window is still short must not
+ * become the rest). A new width is a rotation, a fold or a split screen: the
+ * old rest means nothing there, so it starts again from what the window is now
+ * (and, keyboard up already, says "not shrunk" until it has been down once).
+ */
+export function noteRestViewport(
+    rest: { w: number; h: number } | null,
+    now: { w: number; h: number },
+): { w: number; h: number } {
+    if (!rest || rest.w !== now.w) return now;
+    return now.h > rest.h ? now : rest;
+}
+export function viewportShrunkForIme(
+    rest: { w: number; h: number } | null,
+    now: { w: number; h: number },
+    imeVisible: boolean,
+): boolean {
+    if (!imeVisible || !rest || rest.w !== now.w) return false;
+    return rest.h - now.h >= IME_SHRINK_MIN_PX;
+}
+
 /**
  * The visible band of the surface, in SURFACE px, or null when there is nothing
  * worth aiming at.
@@ -247,11 +277,24 @@ export const CARET_NO_KEYBOARD_STRIP_RATIO = 0.85;
  * and the soft keyboard eats it from the bottom. Both edges are MEASURED: the
  * bar is ~190px unfolded rather than the ~33px its stylesheet's comments claim,
  * and it changes when the user folds it.
+ *
+ * `viewportShrunkForIme`: the window itself got SHORTER for the keyboard (the
+ * caller measured it, at the same width). That is how Android 14 and older
+ * lay a WebView out for the IME: the page is resized to what the keyboard
+ * leaves, the stage lays the surface out between the bar and the window's
+ * new bottom, and so nothing overlaps the surface at all and the band is the
+ * whole of it. The no-keyboard ratio exists for a keyboard nobody can see
+ * (a floating Gboard, an assumed inset) and must not veto one that shrank
+ * the window: it did, on every such phone, so the camera never followed the
+ * caret there except when the keyboard's inset arrived a frame before the
+ * WebView was re-laid out (2026-12-03, "the keyboard text following is
+ * flaky": the owner's phone resizes the WebView).
  */
 export function caretBandFrom(
     rect: { top: number; bottom: number; height: number } | null,
     keyBarH: number,
     imeTopCss: number | null,
+    viewportShrunkForIme = false,
 ): { top: number; bottom: number } | null {
     if (!rect || !(rect.height > 0)) return null;
     if (!(keyBarH > 0)) return null;                  // the bar has not measured itself yet
@@ -259,7 +302,7 @@ export function caretBandFrom(
     const top = Math.min(rect.height, Math.max(0, keyBarH - rect.top));
     const bottom = rect.height - Math.max(0, rect.bottom - imeTopCss);
     if (!(bottom > top)) return null;
-    if (bottom - top > rect.height * CARET_NO_KEYBOARD_STRIP_RATIO) return null;
+    if (!viewportShrunkForIme && bottom - top > rect.height * CARET_NO_KEYBOARD_STRIP_RATIO) return null;
     return { top, bottom };
 }
 

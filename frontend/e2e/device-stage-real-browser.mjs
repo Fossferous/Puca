@@ -72,9 +72,38 @@
 //      agent never sends on a screen this wide, the address bar tapped again
 //      6 s later raises it (CONTROL: the same from a current host, rev 2,
 //      stays closed). ONLY=taps runs just this.
+//  10. (2026-12-03, RuneLite: "whenever using the mouse to click ... it often
+//      brings up the keyboard for no reason. also the keyboard text following
+//      is flaky") the Android app's soft keyboard played in the page
+//      (FAKE_ANDROID_IME: the native keyboard tier through a SovereignApp
+//      plugin header, Android's Back, and Chromium's tap rule: a tap with a
+//      text field focused shows the keyboard): (a) after the keyboard bar's
+//      keyboard is put away with Back, three taps on the picture and a press
+//      on the mouse pad's L raise no keyboard, leave the bar's field
+//      unfocused and each reaches the PC (CONTROL: typing, a tap on the
+//      picture keeps the keyboard up on the field); (b) CONTROL: Tap to type
+//      raises it again on purpose; (c) a WebView RESIZED for the keyboard (Android 14 and older) follows
+//      the caret into view; (d) a host that answers there is no caret
+//      (RuneLite, a Java window) keeps the picture covering the stage, the
+//      zoom the person chose and typing reaching the PC, with no jump onto the
+//      pointer; (e) there, the trackpad's pointer walked off the view is still
+//      followed. NEGATIVE CONTROLS with OLD_STAGE_DIST=<a harness built before
+//      the change>: the old stage raises the keyboard on a tap after Back
+//      (10a) and does not follow the caret in a resized WebView (10c).
+//      ONLY=ime runs just this.
+//
+// Section 10's tap rule was checked on a real Chrome 152 with Gboard on a
+// headless Android emulator (API 36) on 2026-12-03: with a text field focused
+// and the keyboard put away with Back, a tap on content whose pointerdown is
+// cancelled (as the stage's are) keeps the field focused and brings the
+// keyboard back (a plain tap moves focus to BODY and does not; a cancelled
+// touchstart makes no tap at all). The harness itself there: the old stage
+// raised the keyboard on the first tap after Back in 3 runs of 4, the new one
+// in none of 3, every tap reaching the PC.
 //
 // The black stage needs the Android IME's own report (the native keyboard
-// tier), which a desktop browser cannot produce; it is pinned in vitest
+// tier), which a desktop browser could not produce before section 10's
+// stand-in; it is pinned in vitest
 // (deviceStageZoomFollowSwitch.test.tsx) and was reproduced and verified on a
 // headless Android emulator by loading this same harness into a debug APK
 // (copy e2e-artifacts/device-stage-dist over dist/, `npx cap copy android`,
@@ -82,6 +111,8 @@
 //
 // Usage: node e2e/device-stage-real-browser.mjs [outdir]
 // Builds the harness itself (vite.stageharness.config.ts); no server needed.
+// OLD_STAGE_DIST=<dir> adds section 10's negative controls against a harness
+// built (vite.stageharness.config.ts) from a tree before the 2026-12-03 change.
 // CPU_THROTTLE=<n> runs every page n times slower (DevTools' CPU throttling):
 // a busy machine, or a slow phone, on a quiet one. Every check must pass at 6.
 import { chromium } from '@playwright/test';
@@ -98,25 +129,109 @@ execFileSync(process.execPath, [join(here, 'node_modules', 'vite', 'bin', 'vite.
 const ROOT = join(here, 'e2e-artifacts', 'device-stage-dist');
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json' };
-const server = http.createServer(async (req, res) => {
-    const rel = normalize(decodeURIComponent((req.url || '/').split('?')[0])).replace(/^([/\\])+/, '');
-    if (rel.includes('..')) { res.writeHead(403); return res.end(); }
-    for (const c of [join(ROOT, rel), join(ROOT, 'index.html')]) {
-        try {
-            const b = await readFile(c);
-            res.writeHead(200, { 'content-type': TYPES[extname(c)] || 'application/octet-stream' });
-            return res.end(b);
-        } catch { /* next */ }
-    }
-    res.writeHead(404); res.end();
-});
-await new Promise(r => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}/`;
+/** A harness build served on loopback. */
+const serveDir = async root => {
+    const srv = http.createServer(async (req, res) => {
+        const rel = normalize(decodeURIComponent((req.url || '/').split('?')[0])).replace(/^([/\\])+/, '');
+        if (rel.includes('..')) { res.writeHead(403); return res.end(); }
+        for (const c of [join(root, rel), join(root, 'index.html')]) {
+            try {
+                const b = await readFile(c);
+                res.writeHead(200, { 'content-type': TYPES[extname(c)] || 'application/octet-stream' });
+                return res.end(b);
+            } catch { /* next */ }
+        }
+        res.writeHead(404); res.end();
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    return { srv, base: `http://127.0.0.1:${srv.address().port}/` };
+};
+const { srv: server, base } = await serveDir(ROOT);
+// OLD_STAGE_DIST: a harness built from a tree BEFORE the 2026-12-03 change
+// (section 10's negative control). Built by hand, not here.
+const old = process.env.OLD_STAGE_DIST ? await serveDir(process.env.OLD_STAGE_DIST) : null;
 
 let fail = 0;
 const ck = (n, ok, detail) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${detail !== undefined ? '  — ' + detail : ''}`); if (!ok) fail++; };
 
 const browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--mute-audio'] });
+
+/** Every method of the app's SovereignApp plugin (api/mobileApp.ts), for the
+ *  plugin header below: a method missing from a header is "not implemented",
+ *  and the first such refusal turns the whole plugin off for the page. */
+const SOVEREIGN_APP_METHODS = [
+    'batteryStatus', 'clearNotifications', 'consumeLaunchNav', 'disableWake', 'enterPip', 'exitPip',
+    'heifToJpeg', 'keyboardState', 'notesOwnsDueReminders', 'notificationStatus', 'notify', 'openAppSettings',
+    'openBluetoothSettings', 'openNotificationSettings', 'pipSupported', 'readClipboard', 'reportShortcutUsed',
+    'requestIgnoreBatteryOptimizations', 'requestNotificationPermission', 'setBackIntercept',
+    'setConversationShortcuts', 'setKeepAlive', 'setNativeDelivery', 'setPushAccount', 'showKeyboard',
+    'syncPushGates', 'wakeToken', 'removeListener',
+];
+/**
+ * THE ANDROID APP'S SOFT KEYBOARD, played in the page (section 10). Edge on
+ * Windows has no IME to raise and no Android plugin, so this stands in for
+ * both, before any page script runs:
+ *
+ *  - the app's native plugin as Capacitor 8 reaches it: a custom platform
+ *    named 'android' and a plugin header for SovereignApp, whose calls go to
+ *    `Capacitor.nativePromise` / `nativeCallback` (createCapacitor keeps
+ *    them), so keyboardInset.ts reads the keyboard from the NATIVE tier, the
+ *    measured one, exactly as on a phone (SovereignAppPlugin.java's
+ *    `keyboard` event: visible, topPx, viewHeightPx);
+ *  - the keyboard itself: `showKeyboard` raises it over a focused text field
+ *    (showSoftInput), `__ime.back()` is Android's Back taking it down with
+ *    the field left focused, and focus leaving every text field hides it;
+ *  - CHROMIUM'S TAP RULE, the root cause of the owner's report: after a tap,
+ *    with a text field focused, Chromium on Android shows the keyboard
+ *    whether or not it was put away (WebFrameWidgetImpl::DidHandleGestureEvent
+ *    -> ShowVirtualKeyboard for every kGestureTap; ImeAdapterImpl.updateState
+ *    shows it "even when text input type hasn't changed"). Played as: a
+ *    touchend, then (once the page has handled it) a focused text field means
+ *    the keyboard comes up.
+ *
+ * `__ime.emit(reading)` sends a reading of the test's own (the resized
+ * WebView's second dispatch). `__ime.shows` counts raises, `__ime.log` says
+ * by what ('tap' or 'native').
+ */
+function FAKE_ANDROID_IME(methods) {
+    const listeners = new Map();
+    let nextId = 1;
+    const VIEW = 2532;          // the WebView's height in raw px; only ratios matter
+    const ime = window.__ime = { visible: false, shows: 0, log: [], cover: 0.42 };
+    const reading = () => ({ visible: ime.visible, topPx: ime.visible ? Math.round(VIEW * (1 - ime.cover)) : VIEW, viewHeightPx: VIEW });
+    const send = r => { for (const l of listeners.values()) if (l.event === 'keyboard') l.cb(r); };
+    const editable = el => !!el && (el.tagName === 'TEXTAREA' || el.isContentEditable
+        || (el.tagName === 'INPUT' && !['button', 'checkbox', 'radio', 'range', 'submit', 'reset', 'file'].includes(el.type)));
+    ime.show = why => {
+        if (ime.visible || !editable(document.activeElement)) return;
+        ime.visible = true; ime.shows++; ime.log.push(why); send(reading());
+    };
+    ime.back = () => { if (!ime.visible) return; ime.visible = false; send(reading()); };
+    ime.emit = r => send(r);
+    addEventListener('touchend', () => setTimeout(() => ime.show('tap'), 0), true);
+    addEventListener('focusout', () => setTimeout(() => {
+        if (ime.visible && !editable(document.activeElement)) { ime.visible = false; send(reading()); }
+    }, 0), true);
+    window.CapacitorCustomPlatform = { name: 'android', plugins: {} };
+    window.Capacitor = {
+        PluginHeaders: [{
+            name: 'SovereignApp',
+            methods: [...methods.map(name => ({ name, rtype: 'promise' })), { name: 'addListener', rtype: 'callback' }],
+        }],
+        nativePromise: async (plugin, method, opts) => {
+            if (plugin !== 'SovereignApp') throw new Error(`${plugin} is not in this stand-in`);
+            if (method === 'keyboardState') return reading();
+            if (method === 'showKeyboard') { ime.show('native'); return {}; }
+            if (method === 'removeListener') { listeners.delete(opts?.callbackId); return {}; }
+            return {};
+        },
+        nativeCallback: (plugin, method, opts, cb) => {
+            const id = String(nextId++);
+            if (plugin === 'SovereignApp' && method === 'addListener') listeners.set(id, { event: opts?.eventName, cb });
+            return id;
+        },
+    };
+}
 
 /** `knobs`: the stand-in host's knobs from its very first hand-over (an
  *  agent too old to send shapes, say) — fakeSession.ts reads them at load.
@@ -126,17 +241,18 @@ const browser = await chromium.launch({ channel: 'msedge', headless: true, args:
  *  `insetBottom`: an iPhone's home-indicator inset, in CSS px, as the page's
  *  own env(safe-area-inset-bottom) reads it (DevTools' safe-area override;
  *  Windows reports 0 there otherwise). */
-async function open(knobs = null, { monitors = null, storage = null, viewport = { width: 390, height: 844 }, insetBottom = 0 } = {}) {
+async function open(knobs = null, { monitors = null, storage = null, viewport = { width: 390, height: 844 }, insetBottom = 0, at = base, native = false } = {}) {
     const ctx = await browser.newContext({ viewport, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
     const page = await ctx.newPage();
     page.on('pageerror', e => { fail++; console.log('[pageerror]', String(e).slice(0, 300)); });
+    if (native) await page.addInitScript(FAKE_ANDROID_IME, SOVEREIGN_APP_METHODS);
     if (knobs) await page.addInitScript(k => { window.__stageKnobsInit = k; }, knobs);
     if (monitors) await page.addInitScript(m => { window.__stageMonitorsInit = m; }, monitors);
     if (storage) await page.addInitScript(s => { for (const [k, v] of Object.entries(s)) localStorage.setItem(k, v); }, storage);
     const cdp = await ctx.newCDPSession(page);
     if (Number(process.env.CPU_THROTTLE) > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.CPU_THROTTLE) });
     if (insetBottom) await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: insetBottom, bottomMax: insetBottom } });
-    await page.goto(base);
+    await page.goto(at);
     await page.waitForSelector('.device-stage-surface', { timeout: 15000 });
     await page.waitForFunction(() => (window.__stage.video()?.vw ?? 0) > 0, null, { timeout: 10000 });
     // Past the first fit (the stage reports its size; the host re-encodes).
@@ -304,6 +420,233 @@ const sameView = (a, b) => Math.abs(a.scale - b.scale) < 1e-6 && Math.abs(a.x - 
 const fmt = s => `bar ${s.bar}, focus ${s.focused}, x${s.t.scale.toFixed(2)} (${s.t.x.toFixed(1)}, ${s.t.y.toFixed(1)})`;
 const kbButton = page => page.evaluate(() => document.querySelector('button[title="Keyboard"]').getBoundingClientRect())
     .then(r => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 }));
+
+// ---- 10: the soft keyboard after Back, and the caret camera in a resized WebView
+//
+// The owner's report of 2026-12-03, controlling the PC from the Android app in
+// mouse mode while playing RuneLite: "whenever using the mouse to click on
+// runelite via mobile it often brings up the keyboard for no reason. also the
+// keyboard text following is flaky". The host reported no caret at all for
+// the session (RuneLite is Java with no Access Bridge), so the raises were not
+// the stage's (section 9): they were Chromium's own, the keyboard bar's field
+// still focused after Back had put the keyboard away (FAKE_ANDROID_IME says
+// how Chromium raises it). And the phone resizes the WebView for the keyboard
+// (its stage went from 2251 to 984 device px tall), which the caret camera
+// read as "no keyboard" (deviceZoomFollow.ts, caretBandFrom).
+//
+// Played with the Android app's native keyboard tier and Chromium's tap rule
+// in the page (FAKE_ANDROID_IME), trackpad mode with the mouse pad, real
+// touches. With OLD_STAGE_DIST set (a harness built before the change) the
+// same walk runs against it as the NEGATIVE CONTROL: its 10a and 10c must
+// fail, and are counted as passes when they do.
+async function imeStage(at, { storage = {} } = {}) {
+    const o = await open(null, {
+        at, native: true,
+        storage: { 'device-stage-mouse-mode': 'trackpad', 'device-stage-virtual-mouse': 'on', ...storage },
+    });
+    await o.page.evaluate(() => window.__stage.setActive(0));
+    await o.page.waitForFunction(() => {
+        const v = window.__stage.video();
+        return !!v && v.vw > 0 && Math.abs(v.vw / v.vh - 16 / 9) < 0.01;
+    }, null, { timeout: 8000 });
+    await o.page.waitForTimeout(800);
+    return o;
+}
+const imeState = page => page.evaluate(() => ({
+    ime: window.__ime.visible,
+    shows: window.__ime.shows,
+    by: window.__ime.log.join(','),
+    bar: !!document.querySelector('.device-stage-keyboard-overlay'),
+    focused: !!document.activeElement?.classList?.contains('device-stage-keyboard-capture'),
+    t: window.__stage.transform(),
+}));
+const fmtIme = s => `keyboard ${s.ime ? 'UP' : 'down'} (raised ${s.shows}x: ${s.by || 'never'}), bar ${s.bar}, field focused ${s.focused}, x${s.t.scale.toFixed(2)}`;
+/** How much of the stage the picture covers, 0..1 (0: a black stage). */
+const pictureCover = page => page.evaluate(() => {
+    const v = document.querySelector('video.device-stage-video');
+    const s = document.querySelector('.device-stage-surface').getBoundingClientRect();
+    const r = v.getBoundingClientRect();
+    const k = Math.min(r.width / v.videoWidth, r.height / v.videoHeight);
+    const pw = v.videoWidth * k, ph = v.videoHeight * k;
+    const pl = r.left + (r.width - pw) / 2, pt = r.top + (r.height - ph) / 2;
+    const w = Math.max(0, Math.min(s.right, pl + pw) - Math.max(s.left, pl));
+    const h = Math.max(0, Math.min(s.bottom, pt + ph) - Math.max(s.top, pt));
+    return w * h / (s.width * s.height);
+});
+/** The host reports a text box's caret at a desktop point of the main
+ *  display: does the view move for it, zoomed in, with the caret on the
+ *  stage? */
+async function followsCaret(page, dx, dy) {
+    const t0 = (await imeState(page)).t;
+    await caretOnMain(page, dx, dy);
+    await page.waitForTimeout(900);
+    const t1 = (await imeState(page)).t;
+    const at = await clientOnMain(page, dx, dy);
+    const on = await page.evaluate(p => {
+        const r = document.querySelector('.device-stage-surface').getBoundingClientRect();
+        return p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+    }, at);
+    return {
+        ok: !sameView(t0, t1) && t1.scale > 1.2 && on,
+        detail: `caret (${dx}, ${dy}): x${t0.scale.toFixed(2)} -> x${t1.scale.toFixed(2)}, ${sameView(t0, t1) ? 'the view did not move' : 'moved'}, the caret ${on ? 'on' : 'OFF'} the stage`,
+    };
+}
+const surfaceMiddle = page => page.evaluate(() => {
+    const r = document.querySelector('.device-stage-surface').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+});
+
+/** 10a-10b: Back, then clicks on the picture and the mouse pad. Returns the
+ *  verdict of the check the old stage must fail. */
+async function afterBack(at, label) {
+    const o = await imeStage(at);
+    const { page, tap } = o;
+    await tap(await kbButton(page));
+    await page.waitForTimeout(600);
+    let s = await imeState(page);
+    ck(`10a${label}: precondition: the keyboard button raised the keyboard over the bar's field`, s.ime && s.bar && s.focused, fmtIme(s));
+    // CONTROL (the reason the field is kept focused): typing, a click on the
+    // picture keeps the keyboard up and the field focused.
+    await tap(await surfaceMiddle(page));
+    await page.waitForTimeout(700);
+    s = await imeState(page);
+    ck(`10a${label}: CONTROL: typing, a click on the picture keeps the keyboard up on the bar's field`, s.ime && s.focused, fmtIme(s));
+    await page.evaluate(() => window.__ime.back());
+    await page.waitForTimeout(700);
+    s = await imeState(page);
+    ck(`10a${label}: precondition: Back put the keyboard away and left the bar up`, !s.ime && s.bar, fmtIme(s));
+    const shows = s.shows;
+    await page.evaluate(() => { window.__stage.inputs.length = 0; });
+    // RuneLite: clicks on the game, three on the picture and one on the pad.
+    const mid = await surfaceMiddle(page);
+    for (const d of [-60, 0, 60]) {
+        await tap({ x: mid.x + d, y: mid.y + d / 2 });
+        await page.waitForTimeout(700);
+    }
+    const L = await page.evaluate(() => {
+        const r = document.querySelector('.vm-cluster-buttons button[aria-label="Left mouse button"]')?.getBoundingClientRect();
+        return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+    });
+    if (L) { await tap(L); await page.waitForTimeout(700); }
+    s = await imeState(page);
+    const sent = await page.evaluate(() => window.__stage.inputs.filter(e => e.t === 'down' || e.t === 'up').length);
+    ck(`10a${label}: precondition: the clicks reached the PC (presses and releases)`, sent >= 6 && !!L, `${sent} presses/releases, pad ${L ? 'found' : 'missing'}`);
+    const kept = !s.ime && s.shows === shows && !s.focused;
+    const detail = fmtIme(s);
+    // CONTROL: "Tap to type" brings it back on purpose.
+    const tt = await page.evaluate(() => {
+        const r = document.querySelector('.keyboard-btn-type')?.getBoundingClientRect();
+        return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+    });
+    if (tt) await tap(tt);
+    await page.waitForTimeout(600);
+    const back = await imeState(page);
+    ck(`10b${label}: CONTROL: "Tap to type" raises the keyboard on the bar's field again`, back.ime && back.focused, fmtIme(back));
+    await page.screenshot({ path: join(outdir, `phone-ime-after-back${label ? '-old' : ''}.png`) });
+    await o.ctx.close();
+    return { kept, detail };
+}
+
+/** 10c-10d: the resized WebView. The keyboard up, the window 354 px shorter
+ *  for it (the dispatch order of Android 14 and older: the inset against the
+ *  tall view first, then the re-layout and a second inset at its bottom). */
+async function resized(at, label, { zoomFirst = false, answerNoCaret = false } = {}) {
+    const o = await imeStage(at);
+    const { page, tap, pinch, drag } = o;
+    if (answerNoCaret) await page.evaluate(() => window.__stage.pushCaret({ vis: false, mon: 0, rev: 2 }));
+    if (zoomFirst) {
+        // Into the bottom of the picture, where a game's chat line lives.
+        const r = await page.evaluate(() => {
+            const v = document.querySelector('video.device-stage-video').getBoundingClientRect();
+            return { x: v.left + v.width / 2, y: v.top + v.height / 2 + 60 };
+        });
+        await pinch(r, 60, 300);
+        await page.waitForTimeout(500);
+    }
+    const before = (await imeState(page)).t;
+    // The WebView shortened as the keyboard comes up, in the same moment (the
+    // stand-in's own raise reports a keyboard laid over the page; the reading
+    // the resized WebView sends follows it at once).
+    await page.setViewportSize({ width: 390, height: 844 - 354 });
+    await tap(await kbButton(page));
+    await page.evaluate(() => window.__ime.emit({ visible: true, topPx: 1470, viewHeightPx: 1470 }));
+    await page.waitForTimeout(1300);
+    const o2 = { o, page, tap, drag, before };
+    return o2;
+}
+
+if (ONLY.length === 0 || ONLY.includes('ime')) {
+    const now = await afterBack(base, '');
+    ck('10a: after Back, clicks on the picture and the pad bring no keyboard back, and the bar\'s field holds no focus', now.kept, now.detail);
+
+    // 10c: the caret camera follows a text box's caret in the resized WebView.
+    {
+        const { o, page } = await resized(base, '');
+        let s = await imeState(page);
+        ck('10c: precondition: the keyboard is up and the window is shorter for it', s.ime && s.bar
+            && await page.evaluate(() => window.innerHeight) === 490, `${fmtIme(s)}, window ${await page.evaluate(() => window.innerHeight)}`);
+        const first = await followsCaret(page, 1700, 1000);
+        ck('10c: a text box\'s caret: the camera zooms to it and shows it', first.ok, first.detail);
+        const far = await followsCaret(page, 300, 200);
+        ck('10c: the caret moving far: the view goes with it and shows it', far.ok, far.detail);
+        ck('10c: the picture still covers the stage', await pictureCover(page) > 0.99, String(await pictureCover(page)));
+        await page.screenshot({ path: join(outdir, 'phone-ime-resized-follow.png') });
+        await o.ctx.close();
+    }
+    // 10d: RuneLite in the resized WebView: the host answers there is no
+    // caret. Zoomed in first: the picture stays on the stage, and neither
+    // waiting nor typing moves the view to the pointer.
+    {
+        const { o, page, before, drag } = await resized(base, '', { zoomFirst: true, answerNoCaret: true });
+        ck('10d: precondition: zoomed in before the keyboard', before.scale > 1.5, JSON.stringify(before));
+        let cover = await pictureCover(page);
+        ck('10d: the picture still covers the stage (no black)', cover > 0.99, String(cover));
+        const held = (await imeState(page)).t;
+        ck('10d: the keyboard coming up keeps the person\'s zoom (no placement on the pointer)', Math.abs(held.scale - before.scale) < 1e-6, `x${before.scale.toFixed(2)} -> x${held.scale.toFixed(2)}`);
+        await page.waitForTimeout(1200);
+        await page.keyboard.type('hi');
+        await page.waitForTimeout(800);
+        const s = await imeState(page);
+        const typed = await page.evaluate(() => window.__stage.inputs.some(e => e.t === 'text' || e.t === 'key'));
+        ck('10d: precondition: the typing reached the PC', typed, typed ? 'sent' : 'nothing sent');
+        ck('10d: waiting and typing leave the view where the person put it (no jump to the pointer)', sameView(s.t, held), `${JSON.stringify(held)} -> ${JSON.stringify(s.t)}`);
+        cover = await pictureCover(page);
+        ck('10d: …and the picture still covers the stage', cover > 0.99, String(cover));
+        // 10e: with no caret to place the camera stands nobody down: the
+        // trackpad's pointer walked off the view is followed, as without the
+        // keyboard (follow-the-cursor, on by default).
+        const t0 = (await imeState(page)).t;
+        const mid = await surfaceMiddle(page);
+        for (let i = 0; i < 3; i++) {
+            await drag({ x: mid.x + 120, y: mid.y }, { x: mid.x - 150, y: mid.y }, 10);
+            await page.waitForTimeout(400);
+        }
+        const t1 = (await imeState(page)).t;
+        ck('10e: the trackpad pointer walked off the view is followed (the view pans after it)', t1.x > t0.x + 5, `x ${t0.x.toFixed(1)} -> ${t1.x.toFixed(1)}`);
+        cover = await pictureCover(page);
+        ck('10e: …and the picture still covers the stage', cover > 0.99, String(cover));
+        await o.ctx.close();
+    }
+
+    if (old) {
+        const was = await afterBack(old.base, ' (OLD)');
+        ck('10a: NEGATIVE CONTROL: the stage before the change brings the keyboard back on those clicks', !was.kept, was.detail);
+        const { o, page } = await resized(old.base, ' (OLD)');
+        const a = await followsCaret(page, 1700, 1000);
+        const b = await followsCaret(page, 300, 200);
+        ck('10c: NEGATIVE CONTROL: the stage before the change does not follow the caret in the resized WebView', !a.ok || !b.ok, `${a.detail}; ${b.detail}`);
+        await o.ctx.close();
+    } else {
+        console.log('SKIP  10: NEGATIVE CONTROL (set OLD_STAGE_DIST to a harness built before 2026-12-03)');
+    }
+    if (ONLY.length && !ONLY.includes('taps')) {
+        await browser.close();
+        server.close();
+        old?.srv.close();
+        console.log(fail === 0 ? '\nALL PASS' : `\n${fail} FAILED`);
+        process.exit(fail === 0 ? 0 : 1);
+    }
+}
 
 if (ONLY.length === 0 || ONLY.includes('taps')) {
     // 9a: a tap BESIDE a focused text box, on its line: a Back button to the
@@ -548,6 +891,7 @@ if (ONLY.length === 0 || ONLY.includes('taps')) {
     if (ONLY.length) {
         await browser.close();
         server.close();
+        old?.srv.close();
         console.log(fail === 0 ? '\nALL PASS' : `\n${fail} FAILED`);
         process.exit(fail === 0 ? 0 : 1);
     }
@@ -1457,5 +1801,6 @@ for (const sideways of [false, true]) {
 
 await browser.close();
 server.close();
+old?.srv.close();
 console.log(fail === 0 ? '\nALL PASS' : `\n${fail} FAILED`);
 process.exit(fail === 0 ? 0 : 1);

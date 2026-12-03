@@ -26,6 +26,18 @@
  * the zoom with it. A text box that already has the focus is opened with
  * the keyboard button.
  *
+ * NOT EVERY KEYBOARD THAT COMES UP IS THIS MODULE'S (2026-12-03, the owner in
+ * RuneLite: "whenever using the mouse to click ... it often brings up the
+ * keyboard for no reason"). RuneLite is a Java window with no caret any tier
+ * reads, so nothing here fired. Chromium on Android shows the soft keyboard
+ * after EVERY tap while a text field is focused (WebFrameWidgetImpl::
+ * DidHandleGestureEvent -> ShowVirtualKeyboard), and the keyboard bar kept
+ * its field focused after Android's Back put the keyboard away, so the next
+ * click on the game brought it back. The bar now lets go of its field when
+ * the keyboard has stayed down for PARK_AFTER_MS
+ * (DeviceStageMobileKeyboard.tsx); this module raises nothing then, because
+ * only a caret the press moved does.
+ *
  * Pure, like deviceZoomFollow: every rule in here is arithmetic that can be
  * checked by hand.
  *

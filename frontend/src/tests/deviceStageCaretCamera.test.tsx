@@ -18,7 +18,15 @@
  *
  * Now the fallback places on the last aim only when the user TYPES, and only
  * while the latest report is not a measured caret; and only a measured caret
- * moves the picture. Driven through the REAL stage (session mocked) on a
+ * moves the picture.
+ *
+ * And (2026-12-03, the owner typing in RuneLite: "the keyboard text following
+ * is flaky") in a WebView RESIZED for the keyboard (Android 14 and older) the
+ * caret is followed; there a host that answers there is no caret gets no
+ * pointer stand-in (the whole picture is above the keyboard), where a
+ * keyboard laid over the picture still gets it; and a report of no caret
+ * forgets the caret it replaces, so a re-layout does not fly back to it.
+ * Driven through the REAL stage (session mocked) on a
  * phone-shaped box with a keyboard band, the rig of
  * deviceStageZoomFollowSwitch.test.tsx.
  */
@@ -231,7 +239,7 @@ describe('a host that reports the caret', () => {
 });
 
 describe('a host that reports no caret (the pointer stands in for it)', () => {
-    it('places on the last tap when the user TYPES, never on the tap itself', async () => {
+    it('places on the last tap when the user TYPES, never on the tap itself (a SILENT host: nothing on the channel)', async () => {
         await typing();
         // Nobody reports a caret: after its grace the camera places on the
         // aim, the readable band the documented fallback gives.
@@ -245,5 +253,136 @@ describe('a host that reports no caret (the pointer stands in for it)', () => {
         await sleep(100);
         expect(h.sendInput.mock.calls.some(c => (c[1] as { t?: string; code?: string }).code === 'Enter'), 'precondition: the key went out').toBe(true);
         expect(same(transform(), placed), 'typing after the tap places the band on it').toBe(false);
+    });
+
+    // Where the keyboard is laid OVER the picture (Android 15 and later) the
+    // stand-in's placement is the only way to lift the bottom rows above it,
+    // so a host that answers there is no caret still gets it there (the
+    // resized WebView below is where it does not).
+    it('a host that ANSWERS there is no caret, the keyboard OVER the picture: the pointer still stands in after the grace', async () => {
+        await typing();
+        await caret({ vis: false, x: 0, y: 0, w: 0, h: 0, src: null });
+        await sleep(700);
+        expect(transform().scale, 'the stand-in placed the band').toBeGreaterThan(1);
+    });
+});
+
+describe('a host that ANSWERS there is no caret, in a WebView resized for the keyboard', () => {
+    let innerH = 844;
+    beforeEach(() => {
+        innerH = 844;
+        Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => innerH });
+    });
+    afterEach(() => { Reflect.deleteProperty(window, 'innerHeight'); BOX.h = 799; });
+
+    // A current agent answers `track on` at once (stream.rs: "the immediate
+    // vis:false ACK ... lets the viewer tell 'no caret here' from 'an agent
+    // that has never heard of this channel'"). RuneLite never has a caret
+    // (Java, no Access Bridge), and its chat line takes what is typed wherever
+    // the mouse last clicked: the pointer standing in for the caret zoomed onto
+    // the click instead of the words (2026-12-03). The whole picture is above
+    // the keyboard here: nothing to stand in for.
+    it('a host that ANSWERS there is no caret (RuneLite): no placement on the grace, nor on typing after a tap', async () => {
+        await typingResized(() => { innerH = 504; });
+        const before = transform();
+        await caret({ vis: false, x: 0, y: 0, w: 0, h: 0, src: null });
+        await sleep(700);
+        expect(same(transform(), before), `the grace placed on the pointer: ${JSON.stringify(transform())}`).toBe(true);
+        await tap(40, BOX.h / 2);   // the <video> is measured from the top of the window in this rig
+        await act(async () => { field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+        await sleep(100);
+        expect(h.sendInput.mock.calls.some(c => (c[1] as { t?: string; code?: string }).code === 'Enter'), 'precondition: the key went out').toBe(true);
+        expect(same(transform(), before), `typing after a click placed on the click: ${JSON.stringify(transform())}`).toBe(true);
+        // POSITIVE CONTROL: a measured caret, when one comes, still moves it.
+        await caret(TEXT(0.3, 0.7));
+        expect(transform().scale, 'a text box\'s caret zooms as ever').toBeGreaterThan(1);
+    });
+});
+
+// ANDROID 14 AND OLDER RESIZE THE WEBVIEW FOR THE KEYBOARD (the owner's
+// phone: its stage went from 2251 to 984 device px tall as the keyboard came
+// up, 2026-12-01). The surface is then laid out between the key bar and the
+// window's new bottom, the keyboard overlaps none of it, and the band is the
+// whole surface, which caretBandFrom took for "no keyboard": the camera never
+// followed the caret there, except when the keyboard's inset arrived before
+// the re-layout (2026-12-03, "the keyboard text following is flaky").
+/** The keyboard up, the window 340 px shorter for it (`shrink` sets the
+ *  window's height): the surface is the 364 px between the 140 px bar and the
+ *  window's new bottom. */
+async function typingResized(shrink: (() => void) | null) {
+    h.snapshot = [session()];
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => { root!.render(<DeviceStage />); });
+    await sleep(100);
+    const kbBtn = host.querySelector('button[title="Keyboard"]') as HTMLButtonElement;
+    await act(async () => { kbBtn.click(); });
+    await sleep(50);
+    shrink?.();
+    BOX.h = 364;
+    h.kb = { visible: true, top: KEYBAR_H + BOX.h, source: 'native' };
+    await act(async () => { h.kbWatch?.(h.kb); });
+    await act(async () => { host!.querySelector('video')!.dispatchEvent(new Event('resize')); });
+    await sleep(50);
+}
+
+describe('a WebView resized for the keyboard', () => {
+    let innerH = 844;
+    beforeEach(() => {
+        innerH = 844;
+        Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => innerH });
+    });
+    afterEach(() => { Reflect.deleteProperty(window, 'innerHeight'); });
+    afterEach(() => { BOX.h = 799; });
+    const shrinkWindow = () => { innerH = 504; };
+    /** The keyboard re-laid out with the WebView still shortened for it (its
+     *  suggestion strip gone): the surface 56 px taller, the band with it.
+     *  Only the band changes: no <video> resize, so the box re-clamp is not
+     *  what moves the view. */
+    async function relayout() {
+        innerH = 560;
+        BOX.h = 420;
+        h.kb = { visible: true, top: KEYBAR_H + BOX.h, source: 'native' };
+        await act(async () => { h.kbWatch?.(h.kb); });
+        await sleep(50);
+    }
+
+    it('the camera follows the caret: zooms to it, and moves with it', async () => {
+        await typingResized(shrinkWindow);
+        await caret(TEXT(0.3, 0.7));
+        const placed = transform();
+        expect(placed.scale, 'the camera zoomed to the caret').toBeGreaterThan(1);
+        await caret(TEXT(0.8, 0.2));
+        expect(same(transform(), placed), 'the caret moved far, the view with it').toBe(false);
+    });
+
+    it('CONTROL: the same surface with the window NOT shortened (a floating keyboard over nothing) is no band', async () => {
+        await typingResized(null);
+        await caret(TEXT(0.3, 0.7));
+        expect(transform().scale, 'no keyboard covers the stage: nothing to zoom for').toBe(1);
+    });
+
+    // Typing in an editor, then a click into RuneLite with the keyboard up:
+    // the host reports no caret. The view holds, and the editor's caret, no
+    // longer focused, is not flown back to when the band changes (review of
+    // the 2026-12-03 change).
+    it('a report of no caret after a caret forgets it: a re-layout does not fly back to the old caret', async () => {
+        await typingResized(shrinkWindow);
+        await caret(TEXT(0.3, 0.7));
+        const placed = transform();
+        expect(placed.scale, 'precondition: the camera zoomed to the caret').toBeGreaterThan(1);
+        await caret({ vis: false, x: 0, y: 0, w: 0, h: 0, src: null });
+        expect(same(transform(), placed), 'no caret holds the view').toBe(true);
+        await relayout();
+        expect(same(transform(), placed), `the view went back to a caret that has gone: ${JSON.stringify(placed)} -> ${JSON.stringify(transform())}`).toBe(true);
+    });
+
+    it('CONTROL: with the caret still there, the same re-layout re-places it', async () => {
+        await typingResized(shrinkWindow);
+        await caret(TEXT(0.3, 0.7));
+        const placed = transform();
+        await relayout();
+        expect(same(transform(), placed), 'the band changed: the caret is placed again in it').toBe(false);
     });
 });
