@@ -231,7 +231,7 @@ describe('a host that reports the caret', () => {
 });
 
 describe('a host that reports no caret (the pointer stands in for it)', () => {
-    it('places on the last tap when the user TYPES, never on the tap itself', async () => {
+    it('places on the last tap when the user TYPES, never on the tap itself (a SILENT host: nothing on the channel)', async () => {
         await typing();
         // Nobody reports a caret: after its grace the camera places on the
         // aim, the readable band the documented fallback gives.
@@ -245,5 +245,79 @@ describe('a host that reports no caret (the pointer stands in for it)', () => {
         await sleep(100);
         expect(h.sendInput.mock.calls.some(c => (c[1] as { t?: string; code?: string }).code === 'Enter'), 'precondition: the key went out').toBe(true);
         expect(same(transform(), placed), 'typing after the tap places the band on it').toBe(false);
+    });
+
+    // A current agent answers `track on` at once (stream.rs: "the immediate
+    // vis:false ACK ... lets the viewer tell 'no caret here' from 'an agent
+    // that has never heard of this channel'"). RuneLite never has a caret
+    // (Java, no Access Bridge), and its chat line takes what is typed wherever
+    // the mouse last clicked: the pointer standing in for the caret zoomed onto
+    // the click instead of the words (2026-12-03).
+    it('a host that ANSWERS there is no caret (RuneLite): no placement on the grace, nor on typing after a tap', async () => {
+        await typing();
+        const before = transform();
+        await caret({ vis: false, x: 0, y: 0, w: 0, h: 0, src: null });
+        await sleep(700);
+        expect(same(transform(), before), `the grace placed on the pointer: ${JSON.stringify(transform())}`).toBe(true);
+        await tap(40, 470);
+        await act(async () => { field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+        await sleep(100);
+        expect(h.sendInput.mock.calls.some(c => (c[1] as { t?: string; code?: string }).code === 'Enter'), 'precondition: the key went out').toBe(true);
+        expect(same(transform(), before), `typing after a click placed on the click: ${JSON.stringify(transform())}`).toBe(true);
+        // POSITIVE CONTROL: a measured caret, when one comes, still moves it.
+        await caret(TEXT(0.3, 0.7));
+        expect(transform().scale, 'a text box\'s caret zooms as ever').toBeGreaterThan(1);
+    });
+});
+
+// ANDROID 14 AND OLDER RESIZE THE WEBVIEW FOR THE KEYBOARD (the owner's
+// phone: its stage went from 2251 to 984 device px tall as the keyboard came
+// up, 2026-12-01). The surface is then laid out between the key bar and the
+// window's new bottom, the keyboard overlaps none of it, and the band is the
+// whole surface, which caretBandFrom took for "no keyboard": the camera never
+// followed the caret there, except when the keyboard's inset arrived before
+// the re-layout (2026-12-03, "the keyboard text following is flaky").
+describe('a WebView resized for the keyboard', () => {
+    let innerH = 844;
+    beforeEach(() => {
+        innerH = 844;
+        Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => innerH });
+    });
+    afterEach(() => { Reflect.deleteProperty(window, 'innerHeight'); });
+
+    /** The keyboard up, the window 340 px shorter for it: the surface is the
+     *  364 px between the 140 px bar and the window's new bottom. */
+    async function typingResized(shrinkWindow = true) {
+        h.snapshot = [session()];
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => { root!.render(<DeviceStage />); });
+        await sleep(100);
+        const kbBtn = host.querySelector('button[title="Keyboard"]') as HTMLButtonElement;
+        await act(async () => { kbBtn.click(); });
+        await sleep(50);
+        if (shrinkWindow) innerH = 504;
+        BOX.h = 364;
+        h.kb = { visible: true, top: KEYBAR_H + BOX.h, source: 'native' };
+        await act(async () => { h.kbWatch?.(h.kb); });
+        await act(async () => { host!.querySelector('video')!.dispatchEvent(new Event('resize')); });
+        await sleep(50);
+    }
+    afterEach(() => { BOX.h = 799; });
+
+    it('the camera follows the caret: zooms to it, and moves with it', async () => {
+        await typingResized();
+        await caret(TEXT(0.3, 0.7));
+        const placed = transform();
+        expect(placed.scale, 'the camera zoomed to the caret').toBeGreaterThan(1);
+        await caret(TEXT(0.8, 0.2));
+        expect(same(transform(), placed), 'the caret moved far, the view with it').toBe(false);
+    });
+
+    it('CONTROL: the same surface with the window NOT shortened (a floating keyboard over nothing) is no band', async () => {
+        await typingResized(false);
+        await caret(TEXT(0.3, 0.7));
+        expect(transform().scale, 'no keyboard covers the stage: nothing to zoom for').toBe(1);
     });
 });

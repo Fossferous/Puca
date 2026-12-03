@@ -22,6 +22,13 @@
  *    window's focus is no close (each rule of that fails a case here when
  *    taken out: the hidden page, the take-back, the clock, the window's own
  *    focus, the width);
+ *  - a keyboard put away under the open bar (Android's Back, the app going
+ *    away) lets go of the bar's field once it has stayed down for
+ *    PARK_AFTER_MS, so Chromium's tap rule (a tap with a text field focused
+ *    shows the keyboard) brings nothing back on the next click on the
+ *    picture (2026-12-03, RuneLite); Tap to type, the toolbar button and a
+ *    keyboard that comes straight back keep or take the field again, and a
+ *    hardware keyboard (never a measured soft one) is not parked;
  *  - the preference off means none of it — and no tracking either;
  *  - after the first frame, an unattended session on an older multi-screen
  *    host is asked for every screen, once.
@@ -986,6 +993,144 @@ describe('the keyboard going down with the app, the screen or the window is no c
         await pressAt(0.7, 0.5 + 9 / 1080);
         await caret('ds-1', WIN32(0.7, 0.5));
         expect(panel(), 'held: the person closed it').toBeNull();
+    });
+});
+
+// CHROMIUM'S OWN TAP RULE (2026-12-03: the owner clicking in RuneLite from
+// the phone, "it often brings up the keyboard for no reason", with the host
+// reporting no caret for the whole session). Chromium on Android shows the
+// soft keyboard after every tap while an editable element has the focus,
+// wherever the tap lands (WebFrameWidgetImpl::DidHandleGestureEvent ->
+// ShowVirtualKeyboard), and the bar's hidden field kept the focus after Back
+// had put the keyboard away. jsdom has no IME, so what is pinned here is the
+// premise of that rule: after a MEASURED fall of the keyboard under the open
+// bar, the field is not the focused element any more, and nothing but a
+// request for the keyboard focuses it again. e2e/device-stage-real-browser.mjs
+// plays the rule itself against a real Chromium's focus.
+describe("a keyboard put away under the open bar lets go of the field (Chromium's tap rule)", () => {
+    const field = () => host!.querySelector('input.device-stage-keyboard-capture') as HTMLInputElement | null;
+    const kbButton = () => host!.querySelector('button[title="Keyboard"]') as HTMLButtonElement;
+    const ime = async (visible: boolean) => {
+        h.inset = { visible, top: visible ? 500 : 844, source: 'native' };
+        await act(async () => { for (const w of h.insetWatchers) w(h.inset); });
+        await flush();
+    };
+    /** Past the overlay's PARK_AFTER_MS (350). */
+    const settle = () => act(async () => { await new Promise(r => setTimeout(r, 420)); });
+    async function typingWithTheKeyboardUp() {
+        h.inset = { visible: true, top: 500, source: 'native' };
+        await mountWith(session());
+        await caret('ds-1', HIDDEN);
+        await pressAt(0.5, 0.5);
+        await caret('ds-1', WIN32(0.5, 0.5));
+        expect(panel(), 'precondition: a tap into a text box opened the bar').toBeTruthy();
+        expect(document.activeElement, "precondition: the bar's field has the focus").toBe(field());
+    }
+
+    it('Back: the field lets go, and clicks on the picture with no caret give it to nothing', async () => {
+        await typingWithTheKeyboardUp();
+        h.showMobileKeyboard.mockClear();
+        await ime(false);                            // Android's Back
+        await settle();
+        expect(panel(), 'the bar stays up').toBeTruthy();
+        expect(document.activeElement, 'no editable keeps the focus for Chromium to raise the keyboard over').not.toBe(field());
+        // RuneLite: clicks, and the host reports no caret at all.
+        await pressAt(0.3, 0.3);
+        await pressAt(0.6, 0.7);
+        expect(document.activeElement, 'a click on the picture focuses nothing').not.toBe(field());
+        expect(h.showMobileKeyboard, 'no raise of ours either').not.toHaveBeenCalled();
+    });
+
+    it('the app going away with the keyboard (no close for the stage) lets go of it too', async () => {
+        await typingWithTheKeyboardUp();
+        await act(async () => { window.dispatchEvent(new Event('blur')); });
+        await ime(false);
+        await settle();
+        expect(document.activeElement, 'coming back, no focused field waits for the first tap').not.toBe(field());
+    });
+
+    it('CONTROL: a dip shorter than the settle (a rotation re-laying the keyboard out) keeps it', async () => {
+        await typingWithTheKeyboardUp();
+        await ime(false);
+        await ime(true);
+        await settle();
+        expect(document.activeElement, 'typing goes on').toBe(field());
+    });
+
+    it('CONTROL: a tier that never saw the keyboard up (a hardware keyboard) never lets go', async () => {
+        h.inset = { visible: false, top: 844, source: 'native' };
+        await mountWith(session());
+        await caret('ds-1', HIDDEN);
+        await pressAt(0.5, 0.5);
+        await caret('ds-1', WIN32(0.5, 0.5));
+        expect(panel(), 'precondition: the bar is up').toBeTruthy();
+        await settle();
+        expect(document.activeElement, "the bar's field still takes the hardware keys").toBe(field());
+    });
+
+    it('"Tap to type" takes it back and asks for the keyboard', async () => {
+        await typingWithTheKeyboardUp();
+        await ime(false);
+        await settle();
+        h.showMobileKeyboard.mockClear();
+        const tap = host!.querySelector<HTMLButtonElement>('button.keyboard-btn-type')!;
+        await act(async () => { tap.click(); });
+        await flush();
+        expect(document.activeElement).toBe(field());
+        expect(h.showMobileKeyboard).toHaveBeenCalled();
+    });
+
+    it('"Tap to type" straight after Back, before the fall settles, is not undone by it', async () => {
+        await typingWithTheKeyboardUp();
+        await ime(false);
+        const tap = host!.querySelector<HTMLButtonElement>('button.keyboard-btn-type')!;
+        await act(async () => { tap.click(); });
+        await flush();
+        await settle();                              // the keyboard still animating up
+        expect(document.activeElement, 'the keyboard was asked for').toBe(field());
+    });
+
+    it("the toolbar's keyboard button takes it back (its re-raise)", async () => {
+        await typingWithTheKeyboardUp();
+        await ime(false);
+        await settle();
+        h.showMobileKeyboard.mockClear();
+        await act(async () => { kbButton().click(); });
+        await flush();
+        expect(panel(), 'a re-raise, not a close').toBeTruthy();
+        expect(document.activeElement).toBe(field());
+        expect(h.showMobileKeyboard).toHaveBeenCalled();
+    });
+
+    it('folding the extra keys while it is put away does not take the focus back', async () => {
+        await typingWithTheKeyboardUp();
+        await ime(false);
+        await settle();
+        const fold = host!.querySelector<HTMLButtonElement>('button.keyboard-btn-fold')!;
+        await act(async () => { fold.click(); });
+        await flush();
+        expect(document.activeElement, 'a focus here is what the next tap raises the keyboard over').not.toBe(field());
+    });
+
+    it('CONTROL: folding while typing keeps the focus', async () => {
+        await typingWithTheKeyboardUp();
+        const fold = host!.querySelector<HTMLButtonElement>('button.keyboard-btn-fold')!;
+        await act(async () => { fold.click(); });
+        await flush();
+        expect(document.activeElement).toBe(field());
+    });
+
+    it('up again and down again: it lets go again', async () => {
+        await typingWithTheKeyboardUp();
+        await ime(false);
+        await settle();
+        await act(async () => { kbButton().click(); });
+        await flush();
+        await ime(true);
+        expect(document.activeElement).toBe(field());
+        await ime(false);
+        await settle();
+        expect(document.activeElement).not.toBe(field());
     });
 });
 

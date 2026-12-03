@@ -52,7 +52,8 @@ import {
     surfaceAspect, visibleFractions,
     initialMonitorRequest, manualCompositeHoldActive,
     monitorRegions, pickFollowTarget,
-    remapAcrossBoundary, remapIntoComposite, remapIntoMonitor, viewportInVideo,
+    noteRestViewport, remapAcrossBoundary, remapIntoComposite, remapIntoMonitor, viewportInVideo,
+    viewportShrunkForIme,
     type EdgeHop, type HopDir, type MonitorGeom, type Transform as ZoomTransform, type View as ZoomView, type Visible,
 } from './deviceZoomFollow';
 import { hopChipShift, type PlaceRect } from './deviceStageHopPlace';
@@ -294,9 +295,11 @@ const HOP_ARROW_OBSTACLES = '.device-stage-virtual-mouse, .device-stage-paused, 
  *  The only evidence a peer can report a caret is a report arriving: str0m opens
  *  the SCTP stream whatever the label, so an agent that predates the feature
  *  opens the channel and then drops every byte — as do a webview host, a phone
- *  host, a non-Windows host, Windows Terminal (no caret through the first two
- *  tiers) and an elevated window a user-flavour agent may not query. All silent,
- *  and all still deserve a readable band. */
+ *  host and a non-Windows host. All silent, and all still deserve a readable
+ *  band. A current agent is never silent: it answers `track on` at once with
+ *  the caret's state, `vis:false` where it finds none (RuneLite, an elevated
+ *  window it may not query), and the pointer does not stand in for that (the
+ *  camera effect says why). */
 const CARET_REPORT_GRACE_MS = 500;
 
 /** The pan clamp, shared by the pinch, wheel and follow-cursor writers so
@@ -572,6 +575,13 @@ export function DeviceStage() {
      *  which must keep drawing the pointer but stop panning: two cameras writing
      *  setTransform fight, and the loser is whichever committed first. */
     const caretActiveRef = useRef(false);
+    /** The latest caret worth solving for — a real report, or the pointer
+     *  fallback's stand-in. Up here because what yields to the camera yields
+     *  only while it has one: a camera with nothing to place
+     *  (a host that says there is no caret: RuneLite, any Java window) does
+     *  nothing, and standing down follow-the-cursor and the box re-clamp for
+     *  it left a stale pan pointing past a re-laid-out picture. */
+    const caretReportRef = useRef<CaretReport | null>(null);
     /** Where this end last AIMED, 0..1 over the picture — the fallback's stand-in
      *  for a caret when the peer reports none. Written in `send` (below) rather
      *  than read from the gesture machine, because TouchGestures' own position is
@@ -1234,8 +1244,9 @@ export function DeviceStage() {
         // THE CARET CAMERA WINS while the keyboard is up. The drawn pointer above
         // still tracks the finger (the lockstep guarantee is untouched); only the
         // CAMERA yields, because two cameras both panning the same viewport
-        // produce a picture that answers to neither.
-        if (caretActiveRef.current) return;
+        // produce a picture that answers to neither. Only while it has
+        // something to place: with no caret it does nothing (caretReportRef).
+        if (caretActiveRef.current && caretReportRef.current !== null) return;
         if (!followCursorRef.current) return;
         if (activePointers.current.size >= 2) return; // a pinch/pan owns the viewport
         if (transformRef.current.scale <= 1) return;
@@ -1417,9 +1428,13 @@ export function DeviceStage() {
     // NOT while the caret camera drives: it uses a deliberately relaxed clamp
     // (slack below the picture, so a bottom-row caret can reach the band) that
     // this would undo on every keystroke; it re-solves on box changes itself.
+    // Only while it HAS a caret to re-solve for (caretReportRef): a camera with
+    // none (the host says there is no caret, in RuneLite say) re-solves
+    // nothing, and a WebView resized for the keyboard shrinks the box right as
+    // the camera comes on, under the pan of the taller box.
     useEffect(() => {
         if (!videoBox) return;
-        if (caretActiveRef.current) return;
+        if (caretActiveRef.current && caretReportRef.current !== null) return;
         const v = videoRef.current;
         const surface = surfaceRef.current;
         if (!v || !surface) return;
@@ -2194,25 +2209,37 @@ export function DeviceStage() {
      *  react-hooks/refs rule forbids (and would be wrong here — the rect the
      *  render sees is the one BEFORE this commit's layout). */
     const [caretBand, setCaretBand] = useState<{ top: number; bottom: number } | null>(null);
+    /** The window with the keyboard down, at its width (noteRestViewport). */
+    const restViewportRef = useRef<{ w: number; h: number } | null>(null);
     useEffect(() => {
         // videoBox is both a value and the TRIGGER: the surface rect changes on
         // rotation and when the picture first gets a size, and nothing else
         // notifies us of either. A band with no picture in it is also nothing to
         // aim at.
         const rect = videoBox ? surfaceRef.current?.getBoundingClientRect() ?? null : null;
-        const next = caretBandFrom(rect, keyBarH, kbInset.top);
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- a MEASUREMENT of the laid-out surface, which is the "synchronise with an external system" case; the compare below makes it converge in one pass
+        // The window's own height, for a WebView resized for the IME (Android
+        // 14 and older): there the surface already ends at the keyboard and
+        // the band is all of it (caretBandFrom says why that is not "no
+        // keyboard"). A re-layout changes videoBox, so this re-reads it.
+        const now = { w: window.innerWidth, h: window.innerHeight };
+        restViewportRef.current = noteRestViewport(restViewportRef.current, now);
+        const shrunk = viewportShrunkForIme(restViewportRef.current, now, kbInset.visible);
+        const next = caretBandFrom(rect, keyBarH, kbInset.top, shrunk);
+        // A MEASUREMENT of the laid-out surface (the "synchronise with an
+        // external system" case); the compare below makes it converge in one
+        // pass. (No set-state-in-effect directive: the rule stopped firing here
+        // once the effect also wrote restViewportRef, and eslint reports a
+        // directive that silences nothing as unused.)
         setCaretBand(prev => (
             prev === next
             || (prev !== null && next !== null && prev.top === next.top && prev.bottom === next.bottom)
         ) ? prev : next);
-    }, [keyBarH, kbInset.top, videoBox]);
+    }, [keyBarH, kbInset.top, kbInset.visible, videoBox]);
     const caretBandRef = useRef(caretBand);
     useEffect(() => { caretBandRef.current = caretBand; }, [caretBand]);
 
-    /** The latest caret worth solving for — a real report, or the pointer
-     *  fallback's stand-in. */
-    const caretReportRef = useRef<CaretReport | null>(null);
+    // (caretReportRef, the latest caret worth solving for, is declared with
+    // caretActiveRef above.)
     const caretRafRef = useRef<number | null>(null);
     /** Solve from scratch on the next pass: first placement, a band change, a
      *  surface change, or the pointer fallback placing on an aim. */
@@ -2228,6 +2255,12 @@ export function DeviceStage() {
      *  as long as it sits still, which is how a caret spends most of its
      *  time: the agent reports only on change. */
     const caretNowMeasuredRef = useRef(false);
+    /** Has the host said ANYTHING on the caret channel this activation (a
+     *  report of any kind, or the one the tracking already held)? A host that
+     *  answers is not a silent one: when it says there is no caret, it looked
+     *  and found none, and the pointer does not stand in for it (the effect
+     *  below says why). */
+    const caretHostAnsweredRef = useRef(false);
     /** An aim (a tap, a trackpad move) not yet placed on by the fallback. */
     const caretAimPendingRef = useRef(false);
     /** The agent's surface generation, so a rebuild forces a re-place. */
@@ -2317,13 +2350,20 @@ export function DeviceStage() {
     //
     // AND ONLY WHILE THERE IS A BAND TO AIM INTO. Where the WebView is resized
     // for the IME (the owner's phone; Android <= 14 generally), the surface
-    // itself shrinks to what is visible and caretBandFrom answers null — the
-    // whole surface is no keyboard band. Counting the camera active there
-    // anyway stood down everything that yields to it (the re-clamp on a box
-    // change, follow-the-cursor) while the camera itself could do nothing:
-    // a zoomed pan, legal for the tall box, pointed past the bottom of the
-    // re-laid-out picture and the stage went black when a text field was
-    // tapped ("selecting a text field sometimes shows all black").
+    // itself shrinks to what is visible, and the band is the whole of it: the
+    // band effect above measures the window shortened for the keyboard and
+    // says so (caretBandFrom, viewportShrunkForIme). Until 2026-12-03 it did
+    // not, and caretBandFrom answered null there, so the camera followed the
+    // caret only when the keyboard's inset happened to arrive before the
+    // re-layout, and stopped at the re-layout ("the keyboard text following
+    // is flaky"). Counting the camera active with no band stood down
+    // everything that yields to it (the re-clamp on a box change,
+    // follow-the-cursor) while the camera itself could do nothing: a zoomed
+    // pan, legal for the tall box, pointed past the bottom of the re-laid-out
+    // picture and the stage went black when a text field was tapped
+    // ("selecting a text field sometimes shows all black"). Those now yield
+    // only while the camera has a caret to place (caretReportRef), so the
+    // same holds for a camera with a band and nothing to aim at.
     //
     // TWO STATES, then. `typingViewActive` is the typing bout itself — what
     // the pre-typing view is captured at and given back at the end of, and
@@ -2443,11 +2483,13 @@ export function DeviceStage() {
         caretForceRef.current = true;
         caretSawCaretRef.current = 0;
         caretNowMeasuredRef.current = false;
+        caretHostAnsweredRef.current = false;
         caretAimPendingRef.current = false;
         caretSurfRef.current = null;
         caretDropRef.current = { mon: 0, surfChanged: 0 };
 
         const accept = (r: CaretReport) => {
+            caretHostAnsweredRef.current = true;
             // A capture rebuild or a committed SetMonitor bumps `surf`: the
             // fractions mean something different now, so re-place rather than
             // letting the dead zone suppress the move.
@@ -2467,8 +2509,8 @@ export function DeviceStage() {
             // a button, a list row, a page — and the camera flew to the button
             // a tap had just focused; Chromium's hidden caret (an older agent)
             // sits on the line of a text box that no longer has the focus.
-            // Neither disarms the pointer fallback either: "no caret here"
-            // still deserves a readable band once the user types.
+            // No report disarms the pointer fallback by what it says; the host
+            // having answered at all does (below).
             if (!isMeasuredCaret(r)) {
                 caretNowMeasuredRef.current = false;
                 return;
@@ -2504,12 +2546,11 @@ export function DeviceStage() {
         const known = lastCaretRef.current;
         if (known && (known.mon === null || known.mon === activeMonitorRef.current)) accept(known);
 
-        // NOBODY ANSWERED — see CARET_REPORT_GRACE_MS. Disarmed only by a
-        // measured caret, because that is the only proof the peer can find a
-        // caret at all.
+        // NOBODY ANSWERED — see CARET_REPORT_GRACE_MS. Disarmed by a
+        // measured caret, and by the host answering at all (below).
         caretGraceRef.current = window.setTimeout(() => {
             caretGraceRef.current = null;
-            if (caretSawCaretRef.current !== 0) return;
+            if (caretSawCaretRef.current !== 0 || caretHostAnsweredRef.current) return;
             caretAimPendingRef.current = false;
             caretPlaceOnAim();
         }, CARET_REPORT_GRACE_MS);
@@ -2524,8 +2565,23 @@ export function DeviceStage() {
         // a caret sitting still in the text box read as a silent peer). And
         // while the latest report IS a measured caret, the caret owns the
         // placement however long it sits still.
+        //
+        // ONLY FOR A HOST THAT HAS SAID NOTHING, here and in the grace above.
+        // A host that answers on the caret channel and reports no caret
+        // (vis:false, a focused element's box) looked and found none, and that
+        // says nothing of where the text goes: RuneLite, like any Java window
+        // without the Access Bridge, never has a caret, and its chat line takes
+        // what is typed wherever the mouse last clicked, so the camera zoomed
+        // onto the click, or (after the grace) onto the trackpad's pointer,
+        // instead of the words (2026-12-03, "the keyboard text following is
+        // flaky", the owner typing in RuneLite from the phone). The view stays
+        // where the person put it and a pinch moves it; a measured caret, when
+        // one comes, moves it as ever. The cost: no stand-in either for a host
+        // that answers but cannot see into the window (an elevated one, for a
+        // user-flavour agent).
         caretOnAimRef.current = () => { caretAimPendingRef.current = true; };
         caretOnTypeRef.current = () => {
+            if (caretHostAnsweredRef.current) return;
             if (caretNowMeasuredRef.current || !caretAimPendingRef.current) return;
             caretAimPendingRef.current = false;
             caretPlaceOnAim();

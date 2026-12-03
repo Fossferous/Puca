@@ -33,6 +33,8 @@ const h = vi.hoisted(() => ({
     mobile: false,
     kb: { visible: false, top: null as number | null, source: 'none' as string },
     kbWatch: null as ((i: unknown) => void) | null,
+    /** The caret channel: silent unless a test says something on it. */
+    caretSubs: new Set<(r: unknown) => void>(),
 }));
 
 vi.mock('../api/devices/session', () => ({
@@ -43,7 +45,10 @@ vi.mock('../api/devices/session', () => ({
         l(h.snapshot);
         return () => { h.listeners.delete(l); };
     },
-    subscribeCaret: () => () => { /* unsubscribe */ },
+    subscribeCaret: (_id: string, cb: (r: unknown) => void) => {
+        h.caretSubs.add(cb);
+        return () => { h.caretSubs.delete(cb); };
+    },
     setCaretTracking: () => { /* noop */ },
     sendInput: (...a: unknown[]) => h.sendInput(...a),
     requestMonitor: (...a: unknown[]) => h.requestMonitor(...a),
@@ -110,6 +115,7 @@ beforeEach(() => {
     BOX.h = 799;
     h.kb = { visible: false, top: null, source: 'none' };
     h.kbWatch = null;
+    h.caretSubs.clear();
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
         const rect = (top: number, height: number) => ({
             x: 0, y: top, left: 0, top, right: BOX.w, bottom: top + height, width: BOX.w, height, toJSON: () => ({}),
@@ -336,10 +342,14 @@ describe('"selecting a text field sometimes shows all black" (owner report, 2026
      * strip and the picture is laid out again, much smaller. The pan was
      * legal for the old box and points past the bottom of the new picture.
      * The re-clamp that bounds exactly that stood down for the caret camera —
-     * which never drives on such a phone, because a band that IS the whole
-     * surface is no keyboard band at all (caretBandFrom returns null). Nobody
-     * clamped: a black stage until the next pinch. Reproduced in the real
-     * Android WebView with Gboard before this test was written.
+     * which did not drive on such a phone, because a band that IS the whole
+     * surface read as no keyboard band at all (caretBandFrom returned null;
+     * since 2026-12-03 a window measurably shortened for the keyboard is a
+     * band, the next tests but one). Nobody clamped: a black stage until the
+     * next pinch. Reproduced in the real Android WebView with Gboard before
+     * this test was written. This rig's window keeps its height, so here the
+     * band is still null; the re-clamp now stands down only for a camera with
+     * a caret to place.
      */
     it('raising the keyboard over a zoomed picture leaves the picture on the stage', async () => {
         h.mobile = true;
@@ -399,6 +409,40 @@ describe('"selecting a text field sometimes shows all black" (owner report, 2026
         expect(back.scale).toBeCloseTo(preTyping.scale, 6);
         expect(back.x).toBeCloseTo(preTyping.x, 3);
         expect(back.y).toBeCloseTo(preTyping.y, 3);
+    });
+
+    // The same, where the window ITSELF is shortened for the keyboard (what
+    // the resized WebView does) and the host ANSWERS that there is no caret
+    // (RuneLite: Java, no caret anywhere). Since 2026-12-03 that window is a
+    // band (caretBandFrom, viewportShrunkForIme), so the camera is on, and a
+    // host that answered gets no pointer standing in: the camera has nothing
+    // to place, and the re-clamp must not stand down for it.
+    it('…also with the window shortened for the keyboard and a host that answers there is no caret', async () => {
+        let innerH = 844;
+        Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => innerH });
+        try {
+            h.mobile = true;
+            dims = { w: 2560, h: 1440 };
+            await mount(0, false);
+            const p = pictureBox(dims.w, dims.h, BOX.w, BOX.h)!;
+            await zoomAt({ x: BOX.w / 2, y: p.offY + p.dispH - 8 }, 8);
+            await sleep(200);
+            expect(pictureCover(), 'precondition: the zoomed picture fills the stage').toBeGreaterThan(0.99);
+            const kbBtn = host!.querySelector('button[title="Keyboard"]') as HTMLButtonElement;
+            await act(async () => { kbBtn.click(); });
+            await sleep(50);
+            await act(async () => { for (const cb of [...h.caretSubs]) cb({ vis: false, x: 0, y: 0, w: 0, h: 0, src: null, mon: 0, surf: 1, seq: 1, rev: 2 }); });
+            innerH = 844 - 340;
+            BOX.h = 300;
+            h.kb = { visible: true, top: KEYBAR_H + BOX.h, source: 'native' };
+            await act(async () => { h.kbWatch?.(h.kb); });
+            await act(async () => { video().dispatchEvent(new Event('resize')); });
+            await sleep(600);
+            expect(host!.querySelector('.device-stage-keyboard-overlay'), 'precondition: the keyboard bar is up').toBeTruthy();
+            expect(pictureCover(), 'the stage must still show the picture, not black').toBeGreaterThan(0.99);
+        } finally {
+            Reflect.deleteProperty(window, 'innerHeight');
+        }
     });
 
     it('on a phone whose keyboard overlaps (a band), a band that drops out mid-typing does not hand the view back', async () => {
