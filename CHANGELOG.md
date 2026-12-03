@@ -4,6 +4,21 @@ User-facing changes per release, newest first. The desktop updater shows the
 one-line summary; this file is the full story. Versions follow
 `frontend/src-tauri/tauri.conf.json`.
 
+## 0.9.875 — 2026-12-03
+
+On Android, background delivery switched off now stays off after the app reloads
+### Fixed
+
+- **On Android, "Connected" no longer stays on with background delivery off.** When
+  Púca reloaded itself (an update applying, Android restarting its
+  web view) with "Deliver in the background" switched off, the new page never
+  told the phone it wanted nothing kept running, so the background service
+  left by the page before kept going: "Connected" in the notification shade
+  with the switch off, or "In a voice call" with the microphone service still
+  held after the call had ended with the reload. The app now tells the phone
+  what it wants every time it starts, including "nothing". This comes with the
+  app's automatic update; no new APK is needed.
+
 ## 0.9.874 — 2026-12-03
 
 RuneLite clicks from a phone no longer bring the keyboard back, and reopening the mobile app no longer floods it with message popups
