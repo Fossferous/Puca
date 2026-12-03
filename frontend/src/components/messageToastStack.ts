@@ -23,7 +23,9 @@
  * lifetime over. Both conditions, because neither alone is the pile: a
  * conversation going on live right after you came back (messages seconds
  * apart, as people type) keeps a card per message, and so does a burst while
- * you are using the app. Each conversation still gets its first card as it
+ * you are using the app. The price: two messages of one conversation under
+ * 1.5 s apart within 30 s of a return (a tab switch, an unlock, a file
+ * picker closing) share a card too, as a pile would. Each conversation still gets its first card as it
  * always did, a card from before the latest return is never joined, and past
  * the window everything is a card of its own again, under the same cap.
  */
@@ -93,9 +95,9 @@ export function placeToast(
                 join: { key: conv.key, ret: opts.ret, lastAt: opts.now },
                 count,
             };
-            const next = items.slice();
-            next[at] = joined;
-            return { items: next, armId: joined.id };
+            // To the newest end: a card just refreshed is the last to make
+            // way for a new one, not the first.
+            return { items: [...items.slice(0, at), ...items.slice(at + 1), joined], armId: joined.id };
         }
     }
     const id = opts.nextId();

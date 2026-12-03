@@ -22,7 +22,7 @@ import { pushMessageToast, type MessageToastInput } from '../components/messageT
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-    BURST_GAP_MS, RETURN_SETTLE_MS, joinsReturnPile, placeToast, resetReturnForTests, settlingAfterReturn, type StackItem,
+    BURST_GAP_MS, RETURN_SETTLE_MS, joinsReturnPile, placeToast, resetReturnForTests, settlingAfterReturn, watchAppReturns, type StackItem,
 } from '../components/messageToastStack';
 
 let root: Root | null = null;
@@ -208,6 +208,11 @@ describe('placeToast', () => {
         expect(placed.armId).toBe(1);
         expect(placed.items).toEqual([{ id: 1, title: 'alex', body: '2 new messages', join: { key: 'dm:c1', ret: 1, lastAt: 1000 }, count: 2, onClick: undefined }]);
     });
+    it('a joined card moves to the newest end, so it is not the next to make way', () => {
+        const other: StackItem = { id: 2, title: 'bo', body: 'y', count: 1 };
+        const placed = placeToast([card, other], dm(2), opts(true));
+        expect(placed.items.map(i => i.id)).toEqual([2, 1]);
+    });
     it('never joins a card of an earlier return', () => {
         const placed = placeToast([card], dm(2), opts(true, 2));
         expect(placed.items.map(i => i.id)).toEqual([1, 101]);
@@ -238,7 +243,7 @@ describe('the blip on a return', () => {
         expect([joinsReturnPile('dm:c1', Date.now()), joinsReturnPile('dm:c1', Date.now())]).toEqual([false, false]);
     });
 
-    it('the paint probe noticing the same return a moment later does not start the pile over', () => {
+    it('a second signal of the same return a moment later (resume, the paint probe) does not start the pile over', () => {
         mount();
         goAwayAndBack();
         act(() => { vi.advanceTimersByTime(300); });
@@ -247,6 +252,23 @@ describe('the blip on a return', () => {
         act(() => { vi.advanceTimersByTime(500); document.dispatchEvent(new Event('resume')); });
         act(() => { vi.advanceTimersByTime(200); });
         expect(joinsReturnPile('dm:c1', Date.now())).toBe(true);
+    });
+});
+
+describe('watchAppReturns', () => {
+    it('frames painting again after a gap is a return (the signal that survives a long lock)', () => {
+        let paintResumed: (() => void) | null = null;
+        const stop = watchAppReturns((fn) => { paintResumed = fn; return () => { paintResumed = null; }; });
+        expect(settlingAfterReturn(Date.now())).toBe(false);
+        act(() => { paintResumed?.(); });
+        expect(settlingAfterReturn(Date.now())).toBe(true);
+        stop();
+        expect(paintResumed).toBeNull();
+    });
+    it('MessageToasts hands it the paint probe', () => {
+        const src = readFileSync(path.join(__dirname, '..', 'components', 'MessageToasts.tsx'), 'utf8');
+        expect(src).toMatch(/watchAppReturns\(onPaintResumed\)/);
+        expect(src).toMatch(/import \{ onPaintResumed \} from '..\/api\/pagePainting'/);
     });
 });
 
