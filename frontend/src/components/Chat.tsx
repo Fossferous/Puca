@@ -37,6 +37,7 @@ import { hasClipRef } from '../api/clips/clipRef';
 import { Toast } from './Toast';
 import { MessageToasts } from './MessageToasts';
 import { pushMessageToast } from './messageToastBus';
+import { firstSinceReturn } from './messageToastStack';
 import { hideMessage, isMessageHidden, unhideMessage } from './hiddenMessagesStore';
 import {
     bumpServerUnread, clearServerUnread, hydrateServerUnread, refreshServerUnreadSoon,
@@ -2796,12 +2797,22 @@ export function Chat({ onLogout }: ChatProps) {
                 if (!(currentDM && payload.conversation_id === currentDM.id && messageListSeenRef.current)) {
                     // Quiet: it only updated the conversation's notification
                     // while you are away (see the channel path).
-                    if (!(notified.fire && notified.quiet)) playMessageSound();
+                    // What lands as the app comes back blips once per
+                    // conversation, not once per message (messageToastStack.ts).
+                    const conversationKey = dmGroupKey(payload.conversation_id);
+                    const firstOfReturn = firstSinceReturn(conversationKey, Date.now());
+                    if (!(notified.fire && notified.quiet) && firstOfReturn) playMessageSound();
                     // In-app shade, WITH the decrypted body — a DM's plaintext
                     // is available here (pairwise key = the sender), unlike
                     // the content-free channel notification.
                     if (appIsForeground() && loadSettings().messageToasts) {
                         const from = payload.sender.display_name || payload.sender.username;
+                        // As the app comes back, this conversation's messages
+                        // share one card that counts them.
+                        const conversation = {
+                            key: conversationKey,
+                            summary: (n: number) => ({ title: from, body: `${n} new messages` }),
+                        };
                         decryptDMContent(payload.content, payload.sender.id, payload.sender.id)
                             .then(body => pushMessageToast({
                                 title: from,
@@ -2809,8 +2820,9 @@ export function Chat({ onLogout }: ChatProps) {
                                 // name and not its ref with the file's key in it, and a spoiler's words
                                 // not at all.
                                 body: messagePreviewText(body, 120),
+                                conversation,
                             }))
-                            .catch(() => pushMessageToast({ title: `${from} sent you a message` }));
+                            .catch(() => pushMessageToast({ title: `${from} sent you a message`, conversation }));
                     }
                 }
             }
@@ -3636,14 +3648,25 @@ export function Chat({ onLogout }: ChatProps) {
             // A message that only updated its conversation's notification, in
             // a conversation that is going on while you are away, makes no
             // sound either: the burst's first one did.
-            if (!(notified.fire && notified.quiet)) playMessageSound();
+            // Nor does one that lands, as the app comes back, in a
+            // conversation that already blipped on this return.
+            const conversationKey = channelGroupKey(p.server_id, p.channel_id);
+            const firstOfReturn = firstSinceReturn(conversationKey, Date.now());
+            if (!(notified.fire && notified.quiet) && firstOfReturn) playMessageSound();
             // In-app shade — the OS notification's complement (it fires only
             // UNfocused). Content-free by design: messages are E2EE and this
-            // cross-channel frame carries none.
+            // cross-channel frame carries none. As the app comes back, a
+            // channel's messages share one card that counts them
+            // (messageToastStack.ts).
             if (appIsForeground() && loadSettings().messageToasts) {
+                const where = channelWhere(cachedChannels?.find(c => c.id === p.channel_id)?.name, server?.name);
                 pushMessageToast({
                     title: `${p.author.username} sent a message`,
                     onClick: () => openChannelRef.current(p.channel_id, p.server_id),
+                    conversation: {
+                        key: conversationKey,
+                        summary: (n: number) => ({ title: `${n} new messages`, body: where }),
+                    },
                 });
             }
         };

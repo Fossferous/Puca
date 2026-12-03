@@ -5,10 +5,16 @@
  * only components).
  */
 
+import type { ConversationToast } from './messageToastStack';
+
 export interface MessageToastInput {
     title: string;
     body?: string;
     onClick?: () => void;
+    /** A message's card names its conversation, so that what lands as the app
+     *  comes back is one card per conversation, not one per message
+     *  (messageToastStack.ts). */
+    conversation?: ConversationToast;
 }
 
 let sink: ((t: MessageToastInput) => void) | null = null;
