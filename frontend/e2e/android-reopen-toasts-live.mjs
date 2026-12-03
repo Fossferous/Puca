@@ -44,12 +44,12 @@
 //           PREMISE every frame handled visible, after the return; at most one
 //           card per conversation, the DM's saying "5 new messages" and the
 //           channel's "4 new messages", at most two on screen, one blip per
-//           conversation.
+//           conversation (PREMISE: blips are played and counted at all).
 //   late    the same, handed over 6 s after the return.
 //   lock    the app in front, the power key 25 s, back with the power key: the
 //           same as held.
-//   after   POSITIVE CONTROL: past the settle window, the app open: a card per
-//           message again.
+//   after   POSITIVE CONTROL: past the 30 s settle window, the app open: a card
+//           per message again.
 // OLD=1: the installed APK is one from before the change (the NEGATIVE CONTROL):
 // held, late and lock must FAIL on it, reported as passes of the control; the
 // controls must pass on both. APK=<file> installs that APK first (uninstalled
@@ -328,6 +328,7 @@ try {
     check('setup: the phone is in #elsewhere, recording', /elsewhere/.test(await header()) && await P.evaluate(() => !!window.__rec));
 
     const run = (n) => !ONLY.length || ONLY.includes(n);
+    let lastReturn = 0;
     const blipsOf = (r, from) => r.blips.filter(b => b.t >= from && Math.round(b.hz) === MESSAGE_HZ).length;
     const mostAtOnce = (r, from) => Math.max(0, ...r.snaps.filter(s => s.t >= from).map(s => s.cards.length));
 
@@ -362,6 +363,7 @@ try {
         if (how === 'lock') sh('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard');
         sh(`am start -n ${PKG}/.MainActivity`);
         await until(() => appInFront(), 8000, 200);
+        lastReturn = Date.now();
         if (heldFor !== null) { await sleep(heldFor); release(); }
         await sleep(700);
         screencap(`${name}-back`);
@@ -370,7 +372,10 @@ try {
         const r = await rec(P);
         const back = r.vis.filter(v => v.v === 'visible').pop()?.t ?? Infinity;
         const frames = r.frames.filter(f => /DirectMessage|MessageNotification/.test(f.type));
-        const last = r.snaps.filter(s => s.t >= back).pop()?.cards ?? [];
+        // The fullest the shade got after the return (the cards may have gone
+        // by the time the recorder is read on a loaded machine).
+        const last = r.snaps.filter(s => s.t >= back).reduce((a, s) => (s.cards.length >= a.length ? s.cards : a), []);
+        const said = r.snaps.filter(s => s.t >= back).some(s => s.cards.includes(`${senderName}|5 new messages`) && s.cards.some(c => c.startsWith('4 new messages|#talk')));
         const detail = { cards: r.cards.length, atOnce: mostAtOnce(r, back), last, blips: blipsOf(r, back) };
         check(`${name}: the app is back in front, visible`, appInFront() && back !== Infinity);
         if (heldFor === null) {
@@ -381,9 +386,10 @@ try {
         }
         check(`${name}: PREMISE - all nine frames handled after the return, visible`, frames.length === 9 && frames.every(f => !f.hidden && f.t >= back), { frames: frames.length, afterReturnMs: frames.map(f => f.t - back) });
         check(`${name}: (Android had announced them while away: one notification per conversation)`, osAway.length === 2, { osAway });
+        check(`${name}: PREMISE - the page played message blips after the return (so counting them measures something)`, blipsOf(r, back) >= 1, detail);
         want(`${name}: at most one card per conversation (two drawn), at most two on screen`, r.cards.length <= 2 && mostAtOnce(r, back) <= 2, detail);
         want(`${name}: the DM's card says "5 new messages", the channel's "4 new messages"`,
-            last.includes(`${senderName}|5 new messages`) && last.some(c => c.startsWith('4 new messages|#talk')), detail);
+            said, detail);
         want(`${name}: one blip per conversation`, blipsOf(r, back) === 2, detail);
         await sleep(6500);
     }
@@ -394,7 +400,7 @@ try {
     if (run('late')) await away('late', 'home', 6000);
     if (run('lock')) await away('lock', 'lock', 1500);
     if (run('after')) {
-        await sleep(4000);   // past the settle window of the last return
+        await sleep(Math.max(0, lastReturn + 31_000 - Date.now()));   // past the settle window of the last return
         await open('after');
     }
 } catch (e) {

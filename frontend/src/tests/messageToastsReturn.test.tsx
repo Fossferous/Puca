@@ -11,15 +11,18 @@
  * turn the page hidden and visible the way the WebView does, and push that
  * burst through the real bus. The controls: the same burst with no return in
  * front of it (a conversation going on in front of you) is still a card per
- * message, and so is one after the settle window.
+ * message, and so is a conversation going on live right after the return
+ * (messages seconds apart), and so is anything after the settle window.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MessageToasts } from '../components/MessageToasts';
 import { pushMessageToast, type MessageToastInput } from '../components/messageToastBus';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import {
-    RETURN_SETTLE_MS, firstSinceReturn, placeToast, resetReturnForTests, settlingAfterReturn, type StackItem,
+    BURST_GAP_MS, RETURN_SETTLE_MS, joinsReturnPile, placeToast, resetReturnForTests, settlingAfterReturn, type StackItem,
 } from '../components/messageToastStack';
 
 let root: Root | null = null;
@@ -118,12 +121,29 @@ describe('the message shade when the app comes back', () => {
         expect(cards()).toHaveLength(2);
     });
 
+    it('so does one 20 s late (TCP backoff; the page keeps the socket up to its next 30 s heartbeat)', () => {
+        mount();
+        goAwayAndBack();
+        act(() => { vi.advanceTimersByTime(20_000); });
+        burst();
+        expect(cards()).toHaveLength(2);
+    });
+
     it('CONTROL: past the settle window, every message is a card of its own again', () => {
         mount();
         goAwayAndBack();
         act(() => { vi.advanceTimersByTime(RETURN_SETTLE_MS); });
         act(() => { for (let i = 1; i <= 3; i++) pushMessageToast(dm(i)); });
         expect(cards().map(c => c.body)).toEqual(['away dm 1', 'away dm 2', 'away dm 3']);
+    });
+
+    it('CONTROL: a conversation going on live right after the return (seconds apart) is a card per message', () => {
+        mount();
+        goAwayAndBack();
+        act(() => { pushMessageToast(dm(1)); });
+        act(() => { vi.advanceTimersByTime(3000); });
+        act(() => { pushMessageToast(dm(2)); });
+        expect(cards().map(c => c.body)).toEqual(['away dm 1', 'away dm 2']);
     });
 
     it('a card that was up before the phone went away is never joined', () => {
@@ -143,11 +163,12 @@ describe('the message shade when the app comes back', () => {
         mount();
         goAwayAndBack();
         act(() => { pushMessageToast(dm(1)); });
-        act(() => { vi.advanceTimersByTime(5000); });
-        act(() => { pushMessageToast(dm(2)); });
-        act(() => { vi.advanceTimersByTime(5000); });
-        expect(cards()).toEqual([{ title: 'alex', body: '2 new messages' }]);
         act(() => { vi.advanceTimersByTime(1000); });
+        act(() => { pushMessageToast(dm(2)); });
+        // Past the first card's own 6 s: it stays, the join re-armed it.
+        act(() => { vi.advanceTimersByTime(5500); });
+        expect(cards()).toEqual([{ title: 'alex', body: '2 new messages' }]);
+        act(() => { vi.advanceTimersByTime(600); });
         expect(cards()).toEqual([]);
     });
 
@@ -177,31 +198,72 @@ describe('the message shade when the app comes back', () => {
 });
 
 describe('placeToast', () => {
-    const opts = (settling: boolean) => {
+    const opts = (settling: boolean, ret = 1, now = 1000) => {
         let n = 100;
-        return { settling, nextId: () => ++n, maxStack: 4 };
+        return { now, settling, ret, nextId: () => ++n, maxStack: 4 };
     };
-    it('joins only a card of the same conversation pushed while settling, and re-arms that card', () => {
-        const before: StackItem[] = [{ id: 1, title: 'alex', body: 'x', joinKey: 'dm:c1', count: 1 }];
-        const placed = placeToast(before, dm(2), opts(true));
+    const card: StackItem = { id: 1, title: 'alex', body: 'x', join: { key: 'dm:c1', ret: 1, lastAt: 900 }, count: 1 };
+    it('joins a card of the same conversation, the same return, within the burst gap, and re-arms that card', () => {
+        const placed = placeToast([card], dm(2), opts(true));
         expect(placed.armId).toBe(1);
-        expect(placed.items).toEqual([{ id: 1, title: 'alex', body: '2 new messages', joinKey: 'dm:c1', count: 2, onClick: undefined }]);
-        // Not settling: a new card, which nothing will join.
-        const apart = placeToast(before, dm(2), opts(false));
+        expect(placed.items).toEqual([{ id: 1, title: 'alex', body: '2 new messages', join: { key: 'dm:c1', ret: 1, lastAt: 1000 }, count: 2, onClick: undefined }]);
+    });
+    it('never joins a card of an earlier return', () => {
+        const placed = placeToast([card], dm(2), opts(true, 2));
+        expect(placed.items.map(i => i.id)).toEqual([1, 101]);
+    });
+    it('never joins past the burst gap', () => {
+        const placed = placeToast([card], dm(2), opts(true, 1, 900 + BURST_GAP_MS));
+        expect(placed.items.map(i => i.id)).toEqual([1, 101]);
+    });
+    it('not settling: a new card that nothing will join', () => {
+        const apart = placeToast([card], dm(2), opts(false));
         expect(apart.items.map(i => i.id)).toEqual([1, 101]);
-        expect(apart.items[1].joinKey).toBeUndefined();
+        expect(apart.items[1].join).toBeUndefined();
     });
 });
 
 describe('the blip on a return', () => {
-    it('plays once per conversation for what lands as the app comes back', () => {
+    it('plays once per conversation for a pile landing as the app comes back', () => {
         mount();
-        expect([firstSinceReturn('dm:c1', Date.now()), firstSinceReturn('dm:c1', Date.now())]).toEqual([true, true]);
+        expect([joinsReturnPile('dm:c1', Date.now()), joinsReturnPile('dm:c1', Date.now())]).toEqual([false, false]);
         goAwayAndBack();
         const now = Date.now();
-        expect([firstSinceReturn('dm:c1', now), firstSinceReturn('dm:c1', now), firstSinceReturn('ch:s1:7', now)])
-            .toEqual([true, false, true]);
+        expect([joinsReturnPile('dm:c1', now), joinsReturnPile('dm:c1', now), joinsReturnPile('ch:s1:7', now)])
+            .toEqual([false, true, false]);
+        // Seconds apart: a conversation going on live, every message blips.
+        act(() => { vi.advanceTimersByTime(3000); });
+        expect(joinsReturnPile('dm:c1', Date.now())).toBe(false);
         act(() => { vi.advanceTimersByTime(RETURN_SETTLE_MS); });
-        expect(firstSinceReturn('dm:c1', Date.now())).toBe(true);
+        expect([joinsReturnPile('dm:c1', Date.now()), joinsReturnPile('dm:c1', Date.now())]).toEqual([false, false]);
+    });
+
+    it('the paint probe noticing the same return a moment later does not start the pile over', () => {
+        mount();
+        goAwayAndBack();
+        act(() => { vi.advanceTimersByTime(300); });
+        expect(joinsReturnPile('dm:c1', Date.now())).toBe(false);
+        // pagePainting's first frame after the gap, ~1 s after visibilitychange.
+        act(() => { vi.advanceTimersByTime(500); document.dispatchEvent(new Event('resume')); });
+        act(() => { vi.advanceTimersByTime(200); });
+        expect(joinsReturnPile('dm:c1', Date.now())).toBe(true);
+    });
+});
+
+describe("Chat's wiring", () => {
+    // Chat is too big to mount here; what it must hand the shade is pinned at
+    // the source, so dropping it from either message path fails a gate.
+    const chat = readFileSync(path.join(__dirname, '..', 'components', 'Chat.tsx'), 'utf8');
+    it('both message paths name their conversation and gate the blip on the pile', () => {
+        const dmPath = chat.slice(chat.indexOf('const handleDirectMessage'), chat.indexOf("wsClient.on('DirectMessage'"));
+        const chPath = chat.slice(chat.indexOf('const handleMessageNotification'), chat.indexOf("wsClient.on('MessageNotification'"));
+        for (const [name, src] of [['DirectMessage', dmPath], ['MessageNotification', chPath]] as const) {
+            expect(src.length, name).toBeGreaterThan(500);
+            expect(src, name).toMatch(/joinsReturnPile\(conversationKey, Date\.now\(\)\)/);
+            expect(src, name).toMatch(/&& !inReturnPile\) playMessageSound\(\)/);
+            const pushes = src.match(/pushMessageToast\(\{[\s\S]*?\}\)\)?/g) ?? [];
+            expect(pushes.length, name).toBeGreaterThan(0);
+            for (const push of pushes) expect(push, name).toMatch(/conversation/);
+        }
     });
 });

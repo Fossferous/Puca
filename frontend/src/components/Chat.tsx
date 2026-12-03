@@ -37,7 +37,7 @@ import { hasClipRef } from '../api/clips/clipRef';
 import { Toast } from './Toast';
 import { MessageToasts } from './MessageToasts';
 import { pushMessageToast } from './messageToastBus';
-import { firstSinceReturn } from './messageToastStack';
+import { joinsReturnPile } from './messageToastStack';
 import { hideMessage, isMessageHidden, unhideMessage } from './hiddenMessagesStore';
 import {
     bumpServerUnread, clearServerUnread, hydrateServerUnread, refreshServerUnreadSoon,
@@ -2797,18 +2797,18 @@ export function Chat({ onLogout }: ChatProps) {
                 if (!(currentDM && payload.conversation_id === currentDM.id && messageListSeenRef.current)) {
                     // Quiet: it only updated the conversation's notification
                     // while you are away (see the channel path).
-                    // What lands as the app comes back blips once per
+                    // A pile landing as the app comes back blips once per
                     // conversation, not once per message (messageToastStack.ts).
                     const conversationKey = dmGroupKey(payload.conversation_id);
-                    const firstOfReturn = firstSinceReturn(conversationKey, Date.now());
-                    if (!(notified.fire && notified.quiet) && firstOfReturn) playMessageSound();
+                    const inReturnPile = joinsReturnPile(conversationKey, Date.now());
+                    if (!(notified.fire && notified.quiet) && !inReturnPile) playMessageSound();
                     // In-app shade, WITH the decrypted body — a DM's plaintext
                     // is available here (pairwise key = the sender), unlike
                     // the content-free channel notification.
                     if (appIsForeground() && loadSettings().messageToasts) {
                         const from = payload.sender.display_name || payload.sender.username;
-                        // As the app comes back, this conversation's messages
-                        // share one card that counts them.
+                        // A pile of this conversation's messages landing as the
+                        // app comes back shares one card that counts them.
                         const conversation = {
                             key: conversationKey,
                             summary: (n: number) => ({ title: from, body: `${n} new messages` }),
@@ -3648,16 +3648,16 @@ export function Chat({ onLogout }: ChatProps) {
             // A message that only updated its conversation's notification, in
             // a conversation that is going on while you are away, makes no
             // sound either: the burst's first one did.
-            // Nor does one that lands, as the app comes back, in a
-            // conversation that already blipped on this return.
+            // Nor does one of a pile landing as the app comes back, after
+            // the pile's first (messageToastStack.ts).
             const conversationKey = channelGroupKey(p.server_id, p.channel_id);
-            const firstOfReturn = firstSinceReturn(conversationKey, Date.now());
-            if (!(notified.fire && notified.quiet) && firstOfReturn) playMessageSound();
+            const inReturnPile = joinsReturnPile(conversationKey, Date.now());
+            if (!(notified.fire && notified.quiet) && !inReturnPile) playMessageSound();
             // In-app shade — the OS notification's complement (it fires only
             // UNfocused). Content-free by design: messages are E2EE and this
-            // cross-channel frame carries none. As the app comes back, a
-            // channel's messages share one card that counts them
-            // (messageToastStack.ts).
+            // cross-channel frame carries none. A pile of a channel's
+            // messages landing as the app comes back shares one card that
+            // counts them (messageToastStack.ts).
             if (appIsForeground() && loadSettings().messageToasts) {
                 const where = channelWhere(cachedChannels?.find(c => c.id === p.channel_id)?.name, server?.name);
                 pushMessageToast({

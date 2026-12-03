@@ -9,8 +9,8 @@
  * failures. Messages need a stack, a click target, and an optional body (DMs
  * only — channel notifications are content-free by design, E2EE).
  *
- * One card per message, except for what lands as the app comes back: then a
- * conversation's messages share one card that counts them
+ * One card per message, except for a pile landing as the app comes back: then
+ * a conversation's messages share one card that counts them
  * (messageToastStack.ts, the owner's "screen filled with popups" report).
  *
  * Portaled for the same reason Toast is: `overflow: hidden` containers and
@@ -19,7 +19,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { setMessageToastSink } from './messageToastBus';
-import { placeToast, settlingAfterReturn, watchAppReturns, type StackItem } from './messageToastStack';
+import { currentReturn, placeToast, settlingAfterReturn, watchAppReturns, type StackItem } from './messageToastStack';
 import { onPaintResumed } from '../api/pagePainting';
 import { CloseIcon } from './Icons';
 import './Toast.css';
@@ -49,8 +49,11 @@ export function MessageToasts() {
         };
         const stopWatching = watchAppReturns(onPaintResumed);
         setMessageToastSink((t) => {
+            const now = Date.now();
             const placed = placeToast(itemsRef.current, t, {
-                settling: settlingAfterReturn(Date.now()),
+                now,
+                settling: settlingAfterReturn(now),
+                ret: currentReturn(),
                 nextId: () => ++seq,
                 maxStack: MAX_STACK,
             });
@@ -58,7 +61,7 @@ export function MessageToasts() {
             // Timer armed at push, not at render: the stack re-renders as
             // siblings come and go and must not reset lifetimes (see Toast's
             // dismissRef note for the failure mode this avoids). A card that
-            // a returning conversation's next message joined starts over.
+            // a pile landing on a return joined starts over.
             const id = placed.armId;
             clearTimeout(live.get(id));
             live.set(id, setTimeout(() => {
