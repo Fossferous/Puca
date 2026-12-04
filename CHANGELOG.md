@@ -19,6 +19,15 @@ On Android, background delivery switched off now stays off after the app reloads
   what it wants every time it starts, including "nothing". This comes with the
   app's automatic update; no new APK is needed.
 
+### Security
+
+- **React Router is updated past three new advisories.** 7.18.7 replaces
+  7.18.3. None of the three could reach Púca, which uses React Router's
+  browser-only router and none of the server features they concern, but the
+  update takes the affected code out of the app anyway. The build tools
+  cross-spawn and ws are updated too; tar stays on 7 because Capacitor needs
+  it, and only ever unpacks Capacitor's own templates (docs/NPM_ADVISORIES.md).
+
 ## 0.9.874 — 2026-12-03
 
 RuneLite clicks from a phone no longer bring the keyboard back, and reopening the mobile app no longer floods it with message popups
