@@ -24,6 +24,7 @@ import { mkdirSync, copyFileSync, existsSync, statSync, readFileSync } from 'nod
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { signFile } from './sign-windows.mjs';
+import { markStaged } from './sidecar-restage.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..', '..');
@@ -244,6 +245,9 @@ const outDir = join(here, '..', 'src-tauri', 'binaries');
 mkdirSync(outDir, { recursive: true });
 const staged = join(outDir, `puca-agent-${triple}${ext}`);
 copyFileSync(built, staged);
+// A copy keeps an unrebuilt agent's old time, and tauri-build then copies
+// nothing beside the app (sidecar-restage.mjs says why).
+markStaged([staged]);
 
 if (process.platform === 'win32') {
     console.log(`[build-agent] building puca-service for ${triple}`);
@@ -255,6 +259,7 @@ if (process.platform === 'win32') {
     // `service_cmd` looks for it beside the app.
     const stagedSvc = join(outDir, `puca-service-${triple}${ext}`);
     copyFileSync(svc, stagedSvc);
+    markStaged([stagedSvc]);
     const svcSize = statSync(svc).size;
     if (svcSize < 200_000) {
         throw new Error(`service binary is implausibly small (${svcSize} bytes) — broken build`);

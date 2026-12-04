@@ -1,1 +1,1 @@
-export function restageSidecarSources(binariesDir: string, sidecars: string[], triple: string, now?: Date): string[];
+export function markStaged(paths: string[], now?: Date): string[];
