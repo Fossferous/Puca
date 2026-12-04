@@ -229,6 +229,11 @@ const FAKE_SHELL = `(() => {
         // asked once at boot. Not under test here; answered as a shell that
         // has none, so the page keeps its in-page pop-outs.
         popout_supported: () => false,
+        // "Ask your local model" (src-tauri/src/local_model.rs): asked once
+        // when Notes mounts. Not under test here (notes-local-model-live.mjs
+        // walks it); answered as a shell that has none, so Notes offers it
+        // nowhere.
+        local_model_supported: () => false,
         // Sticky notes (src-tauri/src/sticky.rs): every call recorded in
         // order, with the window.open calls (below), so the walk can say the
         // slot was bound BEFORE its window was asked for. sticky_close closes
