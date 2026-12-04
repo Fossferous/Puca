@@ -2259,3 +2259,45 @@ remains: malware on the PC can read its saved sign-in as it could any browser's;
 a malicious Púca update would be trusted like any installed app's, which signed
 updates and the public source mitigate; and WebView2's own security updates come
 from Microsoft, with Edge's.
+
+## 14. Notes handed to a local model (desktop app, off by default)
+
+Púca Notes in the desktop app can send notes you pick to a language model you run
+yourself (docs/NOTES.md, *Ask your local model*). Doing that takes those notes out of
+end-to-end encryption on purpose: the model program receives them as plain text. What
+holds, and what does not:
+
+- **Only when you press Ask, only what the dialog lists.** It is off by default. Nothing
+  runs in the background, nothing is indexed or embedded, and the question and answer
+  live in the open dialog only; closing it or signing out aborts the request and forgets
+  both. Your Púca server is not involved and sees none of it.
+- **"This PC" means a loopback address, not "Ollama".** The desktop shell, not the page,
+  makes the request (`frontend/src-tauri/src/local_model.rs`) and refuses any host that
+  is not `127.0.0.0/8`, `::1` or `localhost` (which it resolves to those itself), any
+  proxy, and any redirect. But whatever program is listening on that port receives the
+  notes: if the model is not running, another program on the PC could have taken its
+  port. That is the same trust you already give every program you run (malware on the
+  PC can read the unlocked app anyway). What the model program does with a request —
+  logs, history — is its own; check its settings.
+- **Another machine needs a second yes, for that address.** The setting refuses a
+  non-loopback address until you confirm *Send notes I pick to <address>, unencrypted*,
+  under a warning that the notes leave the PC and arrive there unencrypted. The
+  confirmation belongs to that exact address and is dropped when it is edited. Over
+  `http` the notes also cross the network unencrypted; over `https` the network cannot
+  read them but whoever runs that machine can.
+- **Shared notes can try to steer the model.** A note shared in a channel carries words
+  other people wrote, and those go to the model with yours. The dialog says so when a
+  picked note is shared, the notes are fenced and the system prompt says they are data,
+  but a model can still be talked into anything. So the answer is given no power: it is
+  rendered as plain text (no Markdown, no HTML, no links), so an image or link in it —
+  the usual way a steered answer smuggles note text to someone's server — fetches
+  nothing; the request offers no tools; and nothing is written into a note or anywhere
+  else unless you press *Copy* (the clipboard, and any clipboard history you keep) or
+  *Add as a note* (a new note of yours, sealed like any other). What remains is that an
+  answer can be wrong, or say something misleading in plain words: read it as you would
+  read the shared note itself.
+- **No key leaves.** Attachment references go with their keys removed; pictures, files
+  and voice notes are not sent, and a part this device cannot decrypt is left out.
+
+The tests that hold each part are listed at the end of docs/NOTES.md, *Ask your local
+model*.

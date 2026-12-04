@@ -244,6 +244,9 @@
     color: var(--text-faint);
     margin: 18px 0 8px 4px;
 }
+/* A label page's heading with its "Ask your local model" button beside it. */
+.notes-section-head { display: flex; align-items: center; gap: 4px; margin: 10px 0 0; }
+.notes-section-head .notes-section-title { margin: 8px 0 8px 4px; }
 
 .notes-empty {
     text-align: center;
@@ -1355,6 +1358,60 @@
 }
 .notes-send-go:disabled { opacity: 0.5; cursor: default; }
 .notes-send-actions .notes-textbtn { min-height: 44px; padding: 0 12px; }
+
+/* ---------- Ask your local model (localModel/; the desktop app only) --------------
+   The answer is plain text in a pre-wrapped box: never Markdown, never HTML. */
+.notes-llm { display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.notes-llm p { margin: 0; line-height: 1.45; }
+.notes-llm code { font-size: 12px; overflow-wrap: anywhere; }
+.notes-llm-list { margin: 0; padding-left: 18px; color: var(--text-muted); font-size: 13px; }
+.notes-llm-list li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notes-llm-label { font-size: 12px; font-weight: 600; color: var(--text-muted); margin-top: 4px; }
+.notes-llm-check { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
+.notes-llm-check input { width: 18px; height: 18px; margin: 0; flex: none; }
+.notes-llm-question {
+    width: 100%;
+    box-sizing: border-box;
+    font: inherit;
+    font-size: 16px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-quaternary);
+    color: var(--text-normal);
+    resize: vertical;
+}
+.notes-llm-warn {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--color-warning-bg);
+    color: var(--text-warning);
+    font-size: 13px;
+}
+.notes-llm-warn svg { flex: none; margin-top: 2px; }
+.notes-llm-warn p + .notes-llm-check { margin-top: 6px; }
+.notes-llm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.notes-llm-actions .notes-textbtn { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
+.notes-llm-out { display: flex; flex-direction: column; gap: 8px; }
+.notes-llm-answer {
+    min-height: 3em;
+    max-height: 40dvh;
+    overflow: auto;
+    padding: 10px;
+    border-radius: 8px;
+    background: var(--bg-tertiary);
+    color: var(--text-normal);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+.notes-llm-ok { color: var(--text-normal); font-size: 13px; }
+@media (pointer: coarse) {
+    .notes-llm-actions .notes-textbtn, .notes-llm-check { min-height: 44px; }
+}
 
 /* ---------- Composer as a phone sheet --------------------------------------------- */
 .notes-quickadd-sheet { padding: 8px; overflow-y: auto; -webkit-overflow-scrolling: touch; }

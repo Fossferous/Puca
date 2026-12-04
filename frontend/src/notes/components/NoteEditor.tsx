@@ -29,7 +29,7 @@ import { TaskTree } from '../../components/TaskTree';
 import { NoteLinkText } from '../../components/NoteLinkText';
 import {
     ArchiveIcon, ChevronDownIcon, ChevronUpIcon, CloseIcon, LockIcon, MembersIcon, MoreVerticalIcon, PaletteIcon, PinIcon, PlusIcon, PopOutIcon,
-    RefreshIcon, SearchIcon, SendIcon, StickyNoteIcon, TagIcon, WarningIcon,
+    RefreshIcon, SearchIcon, SendIcon, SparkleIcon, StickyNoteIcon, TagIcon, WarningIcon,
 } from '../../components/Icons';
 import { PERM, hasPerm } from '../../api/permissionBits';
 import { MAX_ITEM_LENGTH, MAX_TITLE_LENGTH, type NoteCard } from '../model/notesModel';
@@ -86,9 +86,12 @@ interface NoteEditorProps {
     /** Put this note out on the desktop as a sticky note (the desktop app
      *  only; docs/STICKY_NOTES.md). Absent = no button. */
     onOpenSticky?: () => void;
+    /** Ask the local model about this note (the desktop app with the setting
+     *  on; localModel/). Absent = no button. */
+    onAskModel?: () => void;
 }
 
-export function NoteEditor({ card, actions, onClose, onMenu, onPickColor, onPickLabels, onArchive, onSendToPuca, pucaHref, escapeBlocked = false, acceptKey, flashTaskId = null, query, typeSignal = 0, onTyped, onOpenSticky }: NoteEditorProps) {
+export function NoteEditor({ card, actions, onClose, onMenu, onPickColor, onPickLabels, onArchive, onSendToPuca, pucaHref, escapeBlocked = false, acceptKey, flashTaskId = null, query, typeSignal = 0, onTyped, onOpenSticky, onAskModel }: NoteEditorProps) {
     const portalTarget = usePortalTarget();
     const ref = card.ref;
     // Its own query subscription with `live` so a shared note polls while open.
@@ -486,6 +489,9 @@ export function NoteEditor({ card, actions, onClose, onMenu, onPickColor, onPick
                     <button type="button" className="notes-iconbtn" aria-label="Send to Púca" title="Send to Púca…" onClick={onSendToPuca}><SendIcon /></button>
                     {onOpenSticky && (
                         <button type="button" className="notes-iconbtn" aria-label="Open as sticky note" title="Open as sticky note" onClick={onOpenSticky}><StickyNoteIcon /></button>
+                    )}
+                    {onAskModel && (
+                        <button type="button" className="notes-iconbtn" aria-label="Ask your local model about this note" title="Ask your local model" onClick={onAskModel}><SparkleIcon /></button>
                     )}
                     {pucaHref && (
                         <a className="notes-iconbtn notes-open-puca" href={pucaHref} target="_blank" rel="noopener" aria-label="Open in Púca" title="Open in Púca"><PopOutIcon /></a>

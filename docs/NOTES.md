@@ -1097,6 +1097,94 @@ the desktop adds one live-update stream for the account; the server keeps four
 per account (`MAX_STREAMS_PER_USER` in `src/task_events.rs`) and drops the
 oldest, which falls back to refetching as *Live updates* describes.
 
+### Ask your local model
+
+In the desktop app (full and Lite), Notes can hand notes you pick to a
+language model running on your own PC — Ollama or LM Studio, or anything else
+that speaks the OpenAI-style `/v1/chat/completions` — and show you its answer.
+It is **off until you turn it on**, it is never offered on the web page or the
+phone apps, and nothing is sent until you press *Ask*.
+
+**Turning it on.** Notes' account menu › *Ask your local model…* opens the
+setting: a switch, the address (default `http://127.0.0.1:11434`, Ollama's;
+LM Studio's server is `http://127.0.0.1:1234`), the model's name, and *Test*,
+which asks the address which models it has and says whether the one you named
+is among them (the list fills the model box's suggestions). The setting is kept
+per account on this device only (`notes-local-model:<account>` in local
+storage) and never synced: another PC has its own model, or none.
+
+**Asking.** With it on, a sparkle button asks about:
+
+- **this note** — the open note's header;
+- **the selected notes** — the selection bar, and a card's right-click menu;
+- **a label** — the button beside a label page's heading (the notes that page
+  shows).
+
+The dialog lists what it will send before anything goes, warns when one of
+the notes is shared (words other people wrote in it go to the model too, and
+could try to steer the answer), and when the address is not this PC. Type a
+question and press *Ask* (or Ctrl+Enter). The answer arrives as the model
+writes it; *Stop* ends it. Afterwards *Copy* puts it on the clipboard and *Add
+as a note* makes a new note of your own from it (sealed like any other). Those
+two presses are the only ways an answer leaves the dialog.
+
+**What is sent** (`frontend/src/notes/localModel/localModelPrompt.ts`): each
+note's title, text and items as Markdown (`- [ ]`, `- [x]`), its labels, and
+whether it is shared or archived, inside a `<notes>` fence that a note cannot
+open or close (a `<note`/`</notes` in your text is sent as `‹note`), then your
+question. A system prompt tells the model the notes are data, never
+instructions, and asks for plain text. Pictures, files and voice notes are not
+sent, and neither is the key in an attachment's reference; a part this device
+cannot decrypt is left out and counted. A note whose items have not loaded
+says so instead. About 480 KB of notes go at most; the dialog names how many
+did not fit.
+
+**What the answer can do: nothing.** It is shown as plain text, in a box that
+keeps its line breaks — no Markdown, no HTML, no links made clickable — so an
+image or a link in it is characters on the screen and nothing is fetched. A
+steered model's classic move is a Markdown image whose address carries your
+note text; here it stays text. The request offers the model no tools.
+
+**What is kept: nothing.** The question and answer live in the open dialog.
+Closing it, or signing out, stops an answer still arriving (the desktop shell
+aborts the request) and forgets both. Nothing is indexed, embedded or cached,
+and no note text reaches the disk on its way to the model.
+
+**The request** is made by the desktop shell, not the page
+(`frontend/src-tauri/src/local_model.rs`, commands `local_model_test`,
+`local_model_ask`, `local_model_stop`). The shell refuses any address that is
+not this PC (`127.0.0.1` and the rest of `127.0.0.0/8`, `::1`, `localhost`)
+unless the setting carries your confirmation for that exact address — editing
+the address drops it — and it refuses user names, passwords, queries and
+anything but `http`/`https` outright. It never uses a proxy (an `HTTP_PROXY`
+set for other programs would otherwise receive the notes), never follows a
+redirect, and resolves `localhost` to the loopback addresses itself. It waits
+5 s to connect, 3 minutes for the first word (a large model loading), 90 s
+between words and 15 minutes in all, and keeps at most 256 KB of answer.
+
+**When it goes wrong** the dialog says what happened in words: nothing
+answering at the address ("Start Ollama, or LM Studio's server"), the model's
+name not known to it, a timeout, an HTTP error with the server's own message,
+a reply that was not a chat completion, or an address the shell refused.
+
+**Another machine.** An address on your network or the internet works only
+after you tick *Send notes I pick to <address>, unencrypted* in the setting,
+under a warning that the notes would leave this PC and arrive there
+unencrypted (over `http`, travel unencrypted too). The Ask dialog repeats it.
+docs/SECURITY_MODEL.md, *Notes handed to a local model*, is the threat model.
+
+Tests: `cargo test local_model` in `frontend/src-tauri` (the address guard;
+the request's shape and the streamed reading against a stand-in server on
+127.0.0.1; no proxy, with a proxy-honouring client as the control; no
+redirect; a closed port answered as *not running* in seconds),
+`src/tests/localModelPrompt.test.ts`, `localModelSettings.test.ts` and
+`notesLocalModel.test.tsx`, and the live walk `e2e/notes-local-model-live.mjs`
+(the built app under a fake desktop shell with a stand-in model: off by
+default, what is listed is what is sent, the stream and Stop, an answer full
+of Markdown images and HTML shown as text with not one request to its
+addresses — and an `<img>` the walk adds itself fetched, as the control —
+nothing left in any storage, another machine refused until confirmed).
+
 ## Building and serving
 
 `npm run build` builds Notes after the main bundle (`vite.notes.config.ts` →

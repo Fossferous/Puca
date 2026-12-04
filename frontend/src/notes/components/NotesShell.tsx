@@ -30,7 +30,7 @@ import { IdentityBanner } from '../../components/IdentityBanner';
 import { HiddenRecipientBanner } from '../../components/HiddenRecipientBanner';
 import { MessageToasts } from '../../components/MessageToasts';
 import { pushMessageToast } from '../../components/messageToastBus';
-import { PlusIcon, WarningIcon } from '../../components/Icons';
+import { PlusIcon, SparkleIcon, WarningIcon } from '../../components/Icons';
 import {
     type NoteCard, type NoteFilter, type NoteRef,
     allLabels, applyVisibleOrder, canDragReorder, canReorder, filterNotes, unhiddenNotes, groupReminders, isLabelRoute, labelFromPath, moveNoteInOrder,
@@ -81,6 +81,10 @@ import { useNotesOutbox, useOutboxPending, useQueuedListDeletes } from '../model
 import { useNotesCachePersistence } from '../model/notesCache';
 import { isGridPath, useBulkPending, useNoteSelection } from './useNoteSelection';
 import { askConfirm } from '../../api/appDialogs';
+import { AskLocalModel } from '../localModel/AskLocalModel';
+import { LocalModelSettingsDialog } from '../localModel/LocalModelSettingsDialog';
+import { useLocalModelSupported } from '../localModel/localModelShell';
+import { useLocalModelSettings } from '../localModel/localModelSettings';
 
 // Shared 30-second clock for due styling (TaskTree's pattern): quantized so
 // the snapshot is referentially stable between ticks.
@@ -225,6 +229,18 @@ export function NotesShell({ onSignOut, expiredOffline = false, embedded, coldSt
     const [popup, setPopup] = useState<Popup | null>(null);
     const [help, setHelp] = useState(false);
     const [labelMgr, setLabelMgr] = useState(false);
+    // "Ask your local model" (localModel/; the desktop app only): what was
+    // picked, by key, and the setting's dialog. Off by default, and with it
+    // off nothing offers to ask.
+    const [ask, setAsk] = useState<{ keys: string[]; scope: string } | null>(null);
+    const [llmSettings, setLlmSettings] = useState(false);
+    const llmSupported = useLocalModelSupported();
+    const llm = useLocalModelSettings();
+    const llmOn = llmSupported && llm.enabled;
+    const askModel = useCallback((picked: NoteCard[], scope: string) => {
+        if (picked.length > 0) setAsk({ keys: picked.map(c => c.key), scope });
+    }, []);
+    const llmOpen = !!ask || llmSettings;
     const [sheet, setSheet] = useState(false);
     const [quickSignal, setQuickSignal] = useState(0);
     // What a shortcut, the quick tile, the widget or a share asked the
@@ -319,7 +335,10 @@ export function NotesShell({ onSignOut, expiredOffline = false, embedded, coldSt
     }, [cards]);
     // Bulk selection over what the grid shows, in the order it shows it.
     const gridOrder = useMemo(() => [...pinned, ...others], [pinned, others]);
-    const selection = useNoteSelection({ visible: gridOrder, actions, labels, bulk, grid: isGridPath(path), enabled: onScreen && !openKey, accept: ownsKey });
+    const selection = useNoteSelection({
+        visible: gridOrder, actions, labels, bulk, grid: isGridPath(path), enabled: onScreen && !openKey, accept: ownsKey,
+        onAsk: llmOn ? picked => askModel(picked, picked.length === 1 ? 'the selected note' : `${picked.length} selected notes`) : undefined,
+    });
     const reminders = useMemo(() => groupReminders(cards, now), [cards, now]);
     const counts = useMemo(() => {
         const unhidden = unhiddenNotes(cards);
@@ -450,7 +469,7 @@ export function NotesShell({ onSignOut, expiredOffline = false, embedded, coldSt
     // the hook also looks at the page itself for any open dialog or menu.
     // `openKey`, not `openCard`: a note in the address is open even while
     // the notes are still loading and its editor is not drawn yet.
-    const openToIdle = !openKey && !popup && !help && !labelMgr && !sheet && !contextMenu && !drawer && !reminderModal
+    const openToIdle = !openKey && !popup && !help && !labelMgr && !llmOpen && !sheet && !contextMenu && !drawer && !reminderModal
         && composeIntent === null && dailyAsk === null && !selection.active
         && !query.trim() && !remindersView && !trashView && !calendarView;
     const launchReports = useNotesOpenTo({
@@ -730,6 +749,7 @@ export function NotesShell({ onSignOut, expiredOffline = false, embedded, coldSt
             { id: 'send-puca', label: 'Send to Púca…', icon: 'send', onClick: () => setPopup({ kind: 'send', key: card.key }) },
             { id: 'duplicate', label: 'Make a copy', icon: 'file-text', onClick: () => { void duplicate(card); } },
         );
+        if (llmOn) items.push({ id: 'ask-model', label: 'Ask your local model…', icon: 'sparkle', onClick: () => askModel([card], 'this note') });
         if (canShareNotes()) items.push({ id: 'share', label: 'Share…', icon: 'upload', onClick: () => { void shareNote(card); } });
         const sticky = embedded?.sticky;
         if (sticky) items.push({ id: 'sticky', label: 'Open as sticky note', icon: 'sticky', onClick: () => sticky.open(card.key) });
@@ -811,7 +831,7 @@ export function NotesShell({ onSignOut, expiredOffline = false, embedded, coldSt
         // A dialog opened from a Reminders row is none of the shell's own
         // popups, and hotkeys.isEditableTarget says false for a <select> —
         // without this, `c` and `r` fire behind the open schedule editor.
-    }, onScreen && !openCard && !popup && !help && !sheet && !contextMenu && !labelMgr && !reminderModal, ownsKey);
+    }, onScreen && !openCard && !popup && !help && !sheet && !contextMenu && !labelMgr && !llmOpen && !reminderModal, ownsKey);
 
     // Embedded and switched away from: the shell's own menus and pickers
     // close, as any menu does when you click elsewhere. Each holds a capture-
@@ -871,7 +891,7 @@ export function NotesShell({ onSignOut, expiredOffline = false, embedded, coldSt
                     /* The sheet takes the payload when it is open; the inline
                        card is still mounted behind it on a phone. */
                     ? <QuickAdd onCreate={createNote} openSignal={quickSignal} content={composerContent} initial={sheet ? null : composeIntent} onInitialUsed={composeTaken} />
-                    : <h1 className="notes-section-title">Label: {page.label}</h1>}
+                    : <LabelHeading label={page.label} onAsk={llmOn ? () => askModel([...split.pinned, ...split.others], `the label “${page.label}”`) : undefined} />}
                 <NoteGrid
                     pinned={split.pinned}
                     others={split.others}
@@ -983,7 +1003,7 @@ export function NotesShell({ onSignOut, expiredOffline = false, embedded, coldSt
                                 actions={actions}
                                 now={now}
                                 onOpenNote={key => setParams(p => { p.set('note', key); return p; })}
-                                shortcutsEnabled={onScreen && !openCard && !popup && !help && !sheet && !contextMenu && !labelMgr}
+                                shortcutsEnabled={onScreen && !openCard && !popup && !help && !sheet && !contextMenu && !labelMgr && !llmOpen}
                                 acceptKey={ownsKey}
                             />
                         ) : pagerOn ? (
@@ -998,7 +1018,7 @@ export function NotesShell({ onSignOut, expiredOffline = false, embedded, coldSt
                                 {/* The sheet takes the payload when it is open; the inline
                                     card is still mounted behind it on a phone. */}
                                 {filter.kind === 'all' && <QuickAdd onCreate={createNote} openSignal={quickSignal} content={composerContent} initial={sheet ? null : composeIntent} onInitialUsed={composeTaken} />}
-                                {filter.kind === 'label' && <h1 className="notes-section-title">Label: {filter.label}</h1>}
+                                {filter.kind === 'label' && <LabelHeading label={filter.label} onAsk={llmOn ? () => askModel([...pinned, ...others], `the label “${filter.label}”`) : undefined} />}
                                 {filter.kind === 'archive' && <h1 className="notes-section-title">Archive</h1>}
                                 {filter.kind === 'search' && <h1 className="notes-section-title">Results for “{filter.query}”</h1>}
                                 <NoteGrid
@@ -1047,13 +1067,14 @@ export function NotesShell({ onSignOut, expiredOffline = false, embedded, coldSt
                     onArchive={archiveWithUndo}
                     onSendToPuca={() => setPopup({ kind: 'send', key: openCard.key })}
                     pucaHref={pucaHref}
-                    escapeBlocked={!onScreen || !!popup || !!contextMenu || help || labelMgr}
+                    escapeBlocked={!onScreen || !!popup || !!contextMenu || help || labelMgr || llmOpen}
                     acceptKey={ownsKey}
                     flashTaskId={flashItem}
                     query={filter.kind === 'search' ? filter.query : undefined}
                     typeSignal={typeTap?.key === openCard.key ? typeTap.seq : 0}
                     onTyped={typeTaken}
                     onOpenSticky={embedded?.sticky ? () => embedded.sticky?.open(openCard.key) : undefined}
+                    onAskModel={llmOn ? () => askModel([openCard], 'this note') : undefined}
                 />
             )}
 
@@ -1092,10 +1113,29 @@ export function NotesShell({ onSignOut, expiredOffline = false, embedded, coldSt
                         onSignOut={() => { setPopup(null); onSignOut(); }}
                         onSignOutEverywhere={() => { setPopup(null); void signOutEverywhere(); }}
                         inPuca={isEmbedded}
+                        onLocalModel={llmSupported ? () => { setPopup(null); setLlmSettings(true); } : undefined}
                     />
                 </Popover>
             )}
             {help && <ShortcutsHelp onClose={() => setHelp(false)} />}
+            {ask && llmOn && (
+                <AskLocalModel
+                    cards={ask.keys.map(k => cardsByKey.get(k)).filter((c): c is NoteCard => !!c)}
+                    scope={ask.scope}
+                    settings={llm}
+                    onClose={() => setAsk(null)}
+                    onAddAsNote={async (title, body) => {
+                        try {
+                            return (await actions.createNote(title, [], { body })) !== null;
+                        } catch {
+                            return false;
+                        }
+                    }}
+                    onOpenSettings={() => { setAsk(null); setLlmSettings(true); }}
+                    onToast={title => pushMessageToast({ title })}
+                />
+            )}
+            {llmSettings && <LocalModelSettingsDialog onClose={() => setLlmSettings(false)} />}
             {labelMgr && (
                 <LabelManager
                     labels={labels}
@@ -1125,6 +1165,20 @@ export function NotesShell({ onSignOut, expiredOffline = false, embedded, coldSt
             {/* Embedded, Chat's MessageToasts is the bus's one sink. */}
             {!isEmbedded && <MessageToasts />}
             {embedded?.sticky?.render(stickyContext)}
+        </div>
+    );
+}
+
+/** A label page's heading, with "Ask your local model" about the notes on
+ *  it when that is on (the desktop app; localModel/). */
+function LabelHeading({ label, onAsk }: { label: string; onAsk?: () => void }) {
+    if (!onAsk) return <h1 className="notes-section-title">Label: {label}</h1>;
+    return (
+        <div className="notes-section-head">
+            <h1 className="notes-section-title">Label: {label}</h1>
+            <button type="button" className="notes-iconbtn" aria-label={`Ask your local model about the notes labelled ${label}`} title="Ask your local model" onClick={onAsk}>
+                <SparkleIcon />
+            </button>
         </div>
     );
 }

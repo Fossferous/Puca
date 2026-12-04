@@ -15,7 +15,7 @@
  */
 import { useState } from 'react';
 import { loadSettings, saveSettings } from '../../components/settingsStore';
-import { DownloadIcon, HelpIcon, LogoutIcon, PopOutIcon, UploadIcon } from '../../components/Icons';
+import { DownloadIcon, HelpIcon, LogoutIcon, PopOutIcon, SparkleIcon, UploadIcon } from '../../components/Icons';
 import { NotesLocationSettings } from '../native/NotesLocationSettings';
 import { NotesTileSetting } from '../native/NotesTileSetting';
 import { isAndroidApp, isMobile } from '../../api/platform';
@@ -56,9 +56,12 @@ interface AccountMenuProps {
     /** Notes is running inside the Púca desktop app: there is no other Púca
      *  to open, so the link is not offered. */
     inPuca?: boolean;
+    /** The "Ask your local model" setting (the desktop app only; absent
+     *  hides the item). */
+    onLocalModel?: () => void;
 }
 
-export function AccountMenu({ username, sort, onSort, openTo, onOpenTo, times, onTimes, onExportMarkdown, onExportJson, onShare, onHelp, onSignOut, onSignOutEverywhere, inPuca = false }: AccountMenuProps) {
+export function AccountMenu({ username, sort, onSort, openTo, onOpenTo, times, onTimes, onExportMarkdown, onExportJson, onShare, onHelp, onSignOut, onSignOutEverywhere, inPuca = false, onLocalModel }: AccountMenuProps) {
     const [settings, setSettings] = useState(loadSettings);
     const update = (patch: Partial<ReturnType<typeof loadSettings>>) => {
         const next = { ...loadSettings(), ...patch };
@@ -140,6 +143,7 @@ export function AccountMenu({ username, sort, onSort, openTo, onOpenTo, times, o
             <button type="button" className="notes-menu-item" onClick={onExportMarkdown}><DownloadIcon /> {NATIVE ? 'Save as Markdown' : 'Export notes as Markdown'}</button>
             <button type="button" className="notes-menu-item" onClick={onExportJson}><DownloadIcon /> {NATIVE ? 'Save as JSON' : 'Export notes as JSON'}</button>
             {onShare && <button type="button" className="notes-menu-item" onClick={onShare}><UploadIcon /> Share notes…</button>}
+            {onLocalModel && <button type="button" className="notes-menu-item" onClick={onLocalModel}><SparkleIcon /> Ask your local model…</button>}
             <button type="button" className="notes-menu-item" onClick={onHelp}><HelpIcon /> Keyboard shortcuts</button>
             {/* Not in a Home Screen app: a standalone window has no second window, so a
                 _blank link replaces this app (and Púca's socket and call, if Notes was

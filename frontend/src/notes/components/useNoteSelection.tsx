@@ -94,11 +94,14 @@ interface SelectionOptions {
     /** The host's veto on a key press, when Notes runs inside the Púca
      *  desktop app and the window is shared (useNotesShortcuts has why). */
     accept?: (e: KeyboardEvent) => boolean;
+    /** Ask the local model about the selected notes (the desktop app, with
+     *  the setting on). Absent = no button. */
+    onAsk?: (cards: NoteCard[]) => void;
 }
 
 const NOTHING: ReadonlySet<string> = new Set();
 
-export function useNoteSelection({ visible, actions, labels, bulk, grid, enabled, accept }: SelectionOptions) {
+export function useNoteSelection({ visible, actions, labels, bulk, grid, enabled, accept, onAsk }: SelectionOptions) {
     const [raw, setRaw] = useState<Set<string>>(() => new Set());
     const anchor = useRef<string | null>(null);
     // Leaving the grid drops the selection, so coming back does not revive it.
@@ -151,7 +154,7 @@ export function useNoteSelection({ visible, actions, labels, bulk, grid, enabled
 
     const cards = useMemo(() => visible.filter(c => selected.has(c.key)), [visible, selected]);
     const bar = active ? (
-        <SelectionBar cards={cards} actions={actions} labels={labels} bulk={bulk} onClear={clear} onSelectAll={() => setRaw(new Set(visibleKeys))} allSelected={selected.size === visibleKeys.length} />
+        <SelectionBar cards={cards} actions={actions} labels={labels} bulk={bulk} onClear={clear} onSelectAll={() => setRaw(new Set(visibleKeys))} allSelected={selected.size === visibleKeys.length} onAsk={onAsk} />
     ) : null;
     const undo = grid && bulk.pending ? (
         <UndoBar
