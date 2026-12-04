@@ -19,7 +19,7 @@
  * Building without the overlay is allowed and normal — a fresh clone has no
  * update server to point at. It just says so, loudly, rather than pretending.
  */
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 // Static CRT for app.exe — Windows only, decided in crtStatic.mjs (same
 // reason and the same environment-override trap as build-agent.mjs).
 import { envWithCrtStatic } from './crtStatic.mjs';
@@ -28,6 +28,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { signingConfig } from './sign-windows.mjs';
+import { restageSidecarSources } from './sidecar-restage.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tauriDir = join(here, '..', 'src-tauri');
@@ -419,6 +420,15 @@ const sidecarOutDir = join(tauriDir, 'target', 'release');
 if (!isLite && process.platform === 'win32') {
     for (const f of SIDECARS) {
         try { rmSync(join(sidecarOutDir, f), { force: true }); } catch { /* absent, or locked: the check below decides */ }
+    }
+    // ...and make tauri-build copy them back: it reruns only when a staged
+    // source's modification time moves, which an unchanged agent's does not
+    // (scripts/sidecar-restage.mjs says why).
+    const triple = execFileSync('rustc', ['-vV'], { encoding: 'utf8' })
+        .split(/\r?\n/).find(l => l.startsWith('host:'))?.slice(5).trim();
+    if (triple) {
+        const touched = restageSidecarSources(join(tauriDir, 'binaries'), SIDECARS, triple);
+        console.log(`[tauri-build] restaged ${touched.length} sidecar source(s) so tauri-build copies them again`);
     }
 }
 
