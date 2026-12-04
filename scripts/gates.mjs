@@ -141,7 +141,7 @@ const GATES = [
         // produce the sidecars tauri-build insists exist. scopeAudit checks
         // the include_str! half of this list on every run.
         // (puca-service's parity tests read two backend files.)
-        inputs: ['frontend/src-tauri/', 'crates/', 'frontend/src/', 'frontend/scripts/build-agent.mjs', 'Cargo.toml', 'Cargo.lock', 'src/protocol.rs', 'src/ws.rs'],
+        inputs: ['frontend/src-tauri/', 'crates/', 'frontend/src/', 'frontend/scripts/build-agent.mjs', 'frontend/scripts/sidecar-restage.mjs', 'frontend/scripts/sign-windows.mjs', 'frontend/scripts/crtStatic.mjs', 'Cargo.toml', 'Cargo.lock', 'src/protocol.rs', 'src/ws.rs'],
         scopeAudit: { roots: ['frontend/src-tauri/', 'crates/'] },
         ignoreVersion: true, fingerprint: ['rust', 'node'],
         steps: [
