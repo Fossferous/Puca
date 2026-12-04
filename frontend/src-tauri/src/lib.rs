@@ -1480,6 +1480,12 @@ pub fn run() {
                             popout::close_all(&reloader);
                             // The page that loads next opens the notes again.
                             sticky::close_all(&reloader);
+                            // An ask to the local model belongs to the page
+                            // that made it (a reload or a sign-out that
+                            // reloads runs none of its cleanup).
+                            if let Some(asks) = reloader.try_state::<local_model::LocalModelState>() {
+                                asks.stop_all();
+                            }
                             // The stage that made the window fullscreen is gone
                             // with the page; leave it, or nothing on screen can.
                             #[cfg(feature = "remote-control")]

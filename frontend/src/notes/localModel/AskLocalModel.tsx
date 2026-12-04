@@ -19,10 +19,11 @@
  * go with it: closing the dialog, or Notes unmounting at sign-out, stops an
  * answer still on its way (the shell aborts the request).
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { NotesDialog } from '../../components/NotesDialog';
 import { CopyIcon, FileTextIcon, SparkleIcon, StopIcon, WarningIcon } from '../../components/Icons';
 import { type NoteCard } from '../model/notesModel';
+import { bodyBytes, MAX_BODY_BYTES } from '../../api/listContent';
 import { anyShared, buildPrompt, MAX_QUESTION_CHARS, SYSTEM_PROMPT } from './localModelPrompt';
 import { askLocalModel, describeOutcome, newAskId, stopLocalModel, type AskOutcome } from './localModelShell';
 import { isLoopbackEndpoint, remoteAllowed, type LocalModelSettings } from './localModelSettings';
@@ -66,7 +67,8 @@ export function AskLocalModel({ cards, scope, settings, onClose, onAddAsNote, on
     const shared = anyShared(cards);
     const noModel = settings.model.trim() === '';
     const blockedRemote = !loopback && !remoteAllowed(settings);
-    const built = buildPrompt(cards, question);
+    // Not on every streamed piece of the answer: up to ~480 KB of notes.
+    const built = useMemo(() => buildPrompt(cards, question), [cards, question]);
 
     const ask = async () => {
         const q = question.trim();
@@ -106,7 +108,7 @@ export function AskLocalModel({ cards, scope, settings, onClose, onAddAsNote, on
     };
 
     const add = async () => {
-        if (adding || !answer.trim()) return;
+        if (adding || !answer.trim() || tooLongForNote) return;
         setAdding(true);
         const title = `Answer: ${asked}`.slice(0, 120);
         const ok = await onAddAsNote(title, answer);
@@ -118,6 +120,9 @@ export function AskLocalModel({ cards, scope, settings, onClose, onAddAsNote, on
     const titles = cards.slice(0, LISTED).map(c => c.title || 'Untitled');
     const asking = phase === 'asking';
     const hasAnswer = answer.length > 0;
+    // A note's text has the same cap everywhere in Notes (the server refuses
+    // more); a longer answer can still be copied.
+    const tooLongForNote = hasAnswer && !asking && bodyBytes(answer) > MAX_BODY_BYTES;
 
     return (
         <NotesDialog title="Ask your local model" onClose={onClose}>
@@ -190,8 +195,9 @@ export function AskLocalModel({ cards, scope, settings, onClose, onAddAsNote, on
                                 </p>
                                 <div className="notes-llm-actions">
                                     <button type="button" className="notes-textbtn" onClick={() => { void copy(); }}><CopyIcon size={16} /> Copy</button>
-                                    <button type="button" className="notes-textbtn" disabled={adding} onClick={() => { void add(); }}><FileTextIcon size={16} /> Add as a note</button>
+                                    <button type="button" className="notes-textbtn" disabled={adding || tooLongForNote} onClick={() => { void add(); }}><FileTextIcon size={16} /> Add as a note</button>
                                 </div>
+                                {tooLongForNote && <p className="notes-labels-hint">Too long to keep as a note. Copy it instead.</p>}
                             </>
                         )}
                     </div>

@@ -26,7 +26,8 @@
 //!    carry a status and the server's own short error message, never the
 //!    request), and nothing is cached between calls.
 //!  - BOUNDED. A connect that fails is "not running", at once; the first
-//!    byte has `FIRST_BYTE` (a model loading into memory is slow), each
+//!    byte has `FIRST_BYTE` from the request's start (a model loading into
+//!    memory is slow), an error reply's body `ERROR_BODY`, each
 //!    later chunk `IDLE`, the whole answer `TOTAL`, and the answer stops at
 //!    `MAX_ANSWER_BYTES`. A Stop from the page aborts the task.
 //!
@@ -55,6 +56,24 @@ const IDLE: Duration = Duration::from_secs(90);
 const TOTAL: Duration = Duration::from_secs(15 * 60);
 /// The Test button's whole look.
 const TEST_TOTAL: Duration = Duration::from_secs(10);
+/// Reading an error reply's body for its message: the status alone is
+/// enough to show, so a server that trickles it is not waited on.
+const ERROR_BODY: Duration = Duration::from_secs(5);
+
+/// The time limits of one ask. One set in production (`LIMITS`); the tests
+/// shrink them to see each one bite in seconds.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    /// From the moment the request starts to the first chunk of the answer,
+    /// headers included: ONE deadline, not one for the headers and another
+    /// for the first chunk.
+    first_byte: Duration,
+    idle: Duration,
+    total: Duration,
+    error_body: Duration,
+}
+
+const LIMITS: Limits = Limits { first_byte: FIRST_BYTE, idle: IDLE, total: TOTAL, error_body: ERROR_BODY };
 
 pub const MAX_PROMPT_BYTES: usize = 512 * 1024;
 pub const MAX_SYSTEM_BYTES: usize = 16 * 1024;
@@ -352,9 +371,12 @@ async fn next_chunk(
     resp: &mut reqwest::Response,
     started: Instant,
     first: bool,
+    lim: Limits,
 ) -> Result<Option<Vec<u8>>, AskOutcome> {
-    let wait = if first { FIRST_BYTE } else { IDLE };
-    let left = TOTAL.saturating_sub(started.elapsed());
+    // The first chunk gets what is LEFT of the first-byte deadline, which
+    // started with the request: the headers already spent some of it.
+    let wait = if first { lim.first_byte.saturating_sub(started.elapsed()) } else { lim.idle };
+    let left = lim.total.saturating_sub(started.elapsed());
     match tokio::time::timeout(wait.min(left), resp.chunk()).await {
         Err(_) => Err(AskOutcome::error("timeout", None)),
         Ok(Err(e)) => Err(connect_error(&e)),
@@ -363,10 +385,10 @@ async fn next_chunk(
 }
 
 /// Read a whole (capped) body, within the ask's time limits.
-async fn read_body(resp: &mut reqwest::Response, started: Instant) -> Result<Vec<u8>, AskOutcome> {
+async fn read_body(resp: &mut reqwest::Response, started: Instant, lim: Limits) -> Result<Vec<u8>, AskOutcome> {
     let mut body = Vec::new();
     let mut first = true;
-    while let Some(c) = next_chunk(resp, started, first).await? {
+    while let Some(c) = next_chunk(resp, started, first, lim).await? {
         first = false;
         if body.len() + c.len() > MAX_BODY_BYTES {
             return Err(AskOutcome::error("bad-reply", Some("the reply was too large".into())));
@@ -377,17 +399,22 @@ async fn read_body(resp: &mut reqwest::Response, started: Instant) -> Result<Vec
 }
 
 /// Read a short error body and pull out the server's message.
-async fn http_error(resp: &mut reqwest::Response) -> AskOutcome {
+async fn http_error(resp: &mut reqwest::Response, budget: Duration) -> AskOutcome {
     let status = resp.status();
     let mut detail = format!("HTTP {}", status.as_u16());
     let mut body = Vec::new();
-    // Best effort, small and quick: the status alone is enough to show.
-    while body.len() < 8 * 1024 {
-        match tokio::time::timeout(Duration::from_secs(3), resp.chunk()).await {
-            Ok(Ok(Some(c))) => body.extend_from_slice(&c),
-            _ => break,
+    // Best effort, small and quick: the status alone is enough to show. The
+    // whole read has one budget, so a server that trickles its error body a
+    // byte at a time cannot hold the ask open.
+    let _ = tokio::time::timeout(budget, async {
+        while body.len() < 8 * 1024 {
+            match resp.chunk().await {
+                Ok(Some(c)) => body.extend_from_slice(&c),
+                _ => break,
+            }
         }
-    }
+    })
+    .await;
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) {
         if let Some(msg) = error_message(&v) {
             detail = format!("{detail}: {msg}");
@@ -400,6 +427,10 @@ async fn http_error(resp: &mut reqwest::Response) -> AskOutcome {
 /// Ask, streaming each piece of the answer into `sink`. Every way out is an
 /// AskOutcome; nothing here panics on what a server sends.
 pub async fn run_ask(req: &AskRequest, sink: &mut (dyn FnMut(&str) + Send)) -> AskOutcome {
+    run_ask_within(req, sink, LIMITS).await
+}
+
+async fn run_ask_within(req: &AskRequest, sink: &mut (dyn FnMut(&str) + Send), lim: Limits) -> AskOutcome {
     let ep = match check_endpoint(&req.endpoint, req.allow_remote) {
         Ok(ep) => ep,
         Err(g) => return AskOutcome::error("refused", Some(g.code().to_string())),
@@ -420,13 +451,13 @@ pub async fn run_ask(req: &AskRequest, sink: &mut (dyn FnMut(&str) + Send)) -> A
         .header("accept", "text/event-stream, application/json")
         .json(&request_body(&req.model, &req.system, &req.prompt))
         .send();
-    let mut resp = match tokio::time::timeout(FIRST_BYTE, send).await {
+    let mut resp = match tokio::time::timeout(lim.first_byte, send).await {
         Err(_) => return AskOutcome::error("timeout", None),
         Ok(Err(e)) => return connect_error(&e),
         Ok(Ok(r)) => r,
     };
     if !resp.status().is_success() {
-        return http_error(&mut resp).await;
+        return http_error(&mut resp, lim.error_body).await;
     }
     let is_json = resp
         .headers()
@@ -438,7 +469,7 @@ pub async fn run_ask(req: &AskRequest, sink: &mut (dyn FnMut(&str) + Send)) -> A
 
     if is_json {
         // A server that ignored `stream: true` answers in one piece.
-        let body = match read_body(&mut resp, started).await {
+        let body = match read_body(&mut resp, started, lim).await {
             Ok(b) => b,
             Err(o) => return o,
         };
@@ -465,7 +496,7 @@ pub async fn run_ask(req: &AskRequest, sink: &mut (dyn FnMut(&str) + Send)) -> A
     let mut first = true;
     let mut any = false;
     loop {
-        let chunk = match next_chunk(&mut resp, started, first).await {
+        let chunk = match next_chunk(&mut resp, started, first, lim).await {
             Ok(c) => c,
             Err(o) => return o,
         };
@@ -543,9 +574,9 @@ pub async fn run_test(endpoint: &str, allow_remote: bool, model: &str) -> TestOu
     let fut = async {
         let mut resp = client.get(ep.models.clone()).send().await.map_err(|e| connect_error(&e))?;
         if !resp.status().is_success() {
-            return Err(http_error(&mut resp).await);
+            return Err(http_error(&mut resp, ERROR_BODY).await);
         }
-        read_body(&mut resp, started).await
+        read_body(&mut resp, started, LIMITS).await
     };
     let body = match tokio::time::timeout(TEST_TOTAL, fut).await {
         Err(_) => return TestOutcome::fail(AskOutcome::error("timeout", None), loopback),
@@ -577,6 +608,19 @@ pub async fn run_test(endpoint: &str, allow_remote: bool, model: &str) -> TestOu
 #[derive(Default)]
 pub struct LocalModelState {
     running: Mutex<HashMap<u32, tokio::task::AbortHandle>>,
+}
+
+impl LocalModelState {
+    /// Abort every ask under way. The page asks for it at sign-out, and the
+    /// shell does it itself whenever the main page starts loading (lib.rs,
+    /// `on_page_load`): a reload or a sign-out that reloads runs no React
+    /// cleanup, and an ask left running would stream into a page that is gone
+    /// until its own time limit.
+    pub fn stop_all(&self) {
+        if let Ok(running) = self.running.lock() {
+            running.values().for_each(|h| h.abort());
+        }
+    }
 }
 
 #[tauri::command]
@@ -622,14 +666,13 @@ pub async fn local_model_ask(
 /// Stop one ask, or every one (`id` omitted: the page is signing out).
 #[tauri::command]
 pub fn local_model_stop(state: tauri::State<'_, LocalModelState>, id: Option<u32>) {
+    let Some(id) = id else {
+        state.stop_all();
+        return;
+    };
     if let Ok(running) = state.running.lock() {
-        match id {
-            Some(id) => {
-                if let Some(h) = running.get(&id) {
-                    h.abort();
-                }
-            }
-            None => running.values().for_each(|h| h.abort()),
+        if let Some(h) = running.get(&id) {
+            h.abort();
         }
     }
 }
@@ -1005,6 +1048,77 @@ mod tests {
         let (out, got) = ask(port, "");
         assert_eq!(got, vec!["Par".to_string()]);
         assert_eq!(out, AskOutcome::error("server", Some("out of memory".into())));
+    }
+
+    /// `ask` with the time limits shrunk, so each one is seen to bite.
+    fn ask_within(port: u16, lim: Limits) -> (AskOutcome, Duration) {
+        let req = AskRequest {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            model: "stub-model".into(),
+            allow_remote: false,
+            system: "s".into(),
+            prompt: "p".into(),
+        };
+        let t = Instant::now();
+        let out = tauri::async_runtime::block_on(async { run_ask_within(&req, &mut |_| {}, lim).await });
+        (out, t.elapsed())
+    }
+
+    const SHORT: Limits = Limits {
+        first_byte: Duration::from_millis(2000),
+        idle: Duration::from_secs(60),
+        total: Duration::from_secs(60),
+        error_body: Duration::from_millis(1500),
+    };
+
+    #[test]
+    fn the_first_word_has_one_deadline_from_the_start() {
+        // Headers after 1.2 s, then silence. The first-byte deadline (2 s)
+        // runs from the request, so the ask ends near 2 s: not 1.2 s + 2 s.
+        let (port, _rx) = stand_in(
+            vec![
+                Vec::new(),
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n".to_vec(),
+                Vec::new(),
+            ],
+            Duration::from_millis(1200),
+        );
+        // stand_in pauses AFTER each piece: the empty first piece is the 1.2 s
+        // before the headers; the server then holds the socket 2.4 s more.
+        let (out, took) = ask_within(port, SHORT);
+        assert_eq!(out, AskOutcome::error("timeout", None));
+        assert!(took >= Duration::from_millis(1900), "ended before the deadline: {took:?}");
+        assert!(took < Duration::from_millis(2900), "the first chunk got a deadline of its own: {took:?}");
+    }
+
+    #[test]
+    fn an_error_body_that_trickles_is_not_waited_on() {
+        // A 503 that promises 64 bytes and sends one every 400 ms (25 s in
+        // all): the status is shown once the error-body budget is spent.
+        let mut pieces = vec![b"HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: 64\r\n\r\n".to_vec()];
+        pieces.extend(std::iter::repeat_n(b" ".to_vec(), 63));
+        let (port, _rx) = stand_in(pieces, Duration::from_millis(400));
+        let (out, took) = ask_within(port, SHORT);
+        assert_eq!(out, AskOutcome::error("http", Some("HTTP 503".into())));
+        assert!(took < Duration::from_millis(3000), "waited on the trickle: {took:?}");
+    }
+
+    #[test]
+    fn stop_all_aborts_every_ask_under_way() {
+        let state = LocalModelState::default();
+        tauri::async_runtime::block_on(async {
+            let a = tokio::spawn(tokio::time::sleep(Duration::from_secs(60)));
+            let b = tokio::spawn(tokio::time::sleep(Duration::from_secs(60)));
+            {
+                let mut r = state.running.lock().unwrap();
+                r.insert(1, a.abort_handle());
+                r.insert(2, b.abort_handle());
+            }
+            state.stop_all();
+            let (ra, rb) = (a.await, b.await);
+            assert!(ra.unwrap_err().is_cancelled());
+            assert!(rb.unwrap_err().is_cancelled());
+        });
     }
 
     #[test]

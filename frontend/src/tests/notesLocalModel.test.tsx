@@ -117,7 +117,7 @@ const { SYSTEM_PROMPT } = await import('../notes/localModel/localModelPrompt');
 let root: Root | null = null;
 let host: HTMLElement | null = null;
 const backing = new Map<string, string>();
-const fetchSpy = vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) }) as unknown as Response);
+const fetchSpy = vi.fn(async (..._args: unknown[]) => ({ ok: false, status: 404, json: async () => ({}) }) as unknown as Response);
 
 function mount(at = '/') {
     host = document.createElement('div');
@@ -349,6 +349,29 @@ describe('asking', () => {
         expect(writeText).toHaveBeenCalledWith('Milk.');
         await click(buttonNamed('Add as a note'));
         expect(h.created).toEqual([{ title: 'Answer: What do I need?', items: [], body: 'Milk.' }]);
+    });
+
+    it('an answer longer than a note can hold is offered to Copy, not to keep as a note', async () => {
+        turnOn();
+        const writeText = vi.fn(async () => {});
+        vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+        h.cards = [card(1, 'Groceries', 'milk')];
+        mount();
+        await settle();
+        await openNote();
+        await click(askButtonInEditor());
+        type(dialog()!.querySelector('textarea')!, 'Summarise');
+        await click(buttonNamed('Ask'));
+        // One byte over the cap every note's text has (api/listContent.ts).
+        const long = 'é'.repeat(24_000) + 'x';
+        act(() => { h.asks[0].onDelta(long); h.asks[0].finish({ status: 'done', truncated: false }); });
+        await settle();
+        expect(buttonNamed('Add as a note')!.disabled).toBe(true);
+        expect(dialog()!.textContent).toContain('Too long to keep as a note. Copy it instead.');
+        await click(buttonNamed('Add as a note'));
+        expect(h.created).toEqual([]);
+        await click(buttonNamed('Copy'));
+        expect(writeText).toHaveBeenCalledWith(long);
     });
 
     it('says when a note is shared, and asks about a selection and a label', async () => {

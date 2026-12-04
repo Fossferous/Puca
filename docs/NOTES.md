@@ -1115,8 +1115,9 @@ storage) and never synced: another PC has its own model, or none.
 
 **Asking.** With it on, a sparkle button asks about:
 
-- **this note** — the open note's header;
-- **the selected notes** — the selection bar, and a card's right-click menu;
+- **this note** — the open note's header, or a card's right-click menu (that
+  card alone);
+- **the selected notes** — the selection bar;
 - **a label** — the button beside a label page's heading (the notes that page
   shows).
 
@@ -1147,7 +1148,8 @@ note text; here it stays text. The request offers the model no tools.
 
 **What is kept: nothing.** The question and answer live in the open dialog.
 Closing it, or signing out, stops an answer still arriving (the desktop shell
-aborts the request) and forgets both. Nothing is indexed, embedded or cached,
+aborts the request) and forgets both; so does anything that reloads the page,
+which the shell sees for itself. Nothing is indexed, embedded or cached,
 and no note text reaches the disk on its way to the model.
 
 **The request** is made by the desktop shell, not the page
@@ -1159,8 +1161,10 @@ the address drops it — and it refuses user names, passwords, queries and
 anything but `http`/`https` outright. It never uses a proxy (an `HTTP_PROXY`
 set for other programs would otherwise receive the notes), never follows a
 redirect, and resolves `localhost` to the loopback addresses itself. It waits
-5 s to connect, 3 minutes for the first word (a large model loading), 90 s
-between words and 15 minutes in all, and keeps at most 256 KB of answer.
+5 s to connect, 3 minutes from the request for the first word (a large model
+loading), 90 s between words and 15 minutes in all, and 5 s for the text of an
+error reply; it keeps at most 256 KB of answer. An answer longer than a note
+can hold (48 KB) can be copied but not added as a note.
 
 **When it goes wrong** the dialog says what happened in words: nothing
 answering at the address ("Start Ollama, or LM Studio's server"), the model's

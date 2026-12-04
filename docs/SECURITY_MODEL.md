@@ -2269,8 +2269,9 @@ holds, and what does not:
 
 - **Only when you press Ask, only what the dialog lists.** It is off by default. Nothing
   runs in the background, nothing is indexed or embedded, and the question and answer
-  live in the open dialog only; closing it or signing out aborts the request and forgets
-  both. Your Púca server is not involved and sees none of it.
+  live in the open dialog only; closing it, signing out, or anything that reloads the
+  page aborts the request (the shell stops every ask when the page starts loading) and
+  forgets both. Your Púca server is not involved and sees none of it.
 - **"This PC" means a loopback address, not "Ollama".** The desktop shell, not the page,
   makes the request (`frontend/src-tauri/src/local_model.rs`) and refuses any host that
   is not `127.0.0.0/8`, `::1` or `localhost` (which it resolves to those itself), any
