@@ -50,6 +50,7 @@ mod ll_hook;
 mod ordered_worker;
 #[cfg(feature = "remote-control")]
 mod lan;
+mod local_model;
 #[cfg(feature = "remote-control")]
 mod privacy_screen;
 #[cfg(feature = "remote-control")]
@@ -1451,6 +1452,7 @@ pub fn run() {
             app.manage(popout::PopoutState::load(app.handle()));
             // Sticky notes ride the same new-window handler (sticky.rs).
             app.manage(sticky::StickyState::load(app.handle()));
+            app.manage(local_model::LocalModelState::default());
             {
                 let main_cfg = app
                     .config()
@@ -1478,6 +1480,12 @@ pub fn run() {
                             popout::close_all(&reloader);
                             // The page that loads next opens the notes again.
                             sticky::close_all(&reloader);
+                            // An ask to the local model belongs to the page
+                            // that made it (a reload or a sign-out that
+                            // reloads runs none of its cleanup).
+                            if let Some(asks) = reloader.try_state::<local_model::LocalModelState>() {
+                                asks.stop_all();
+                            }
                             // The stage that made the window fullscreen is gone
                             // with the page; leave it, or nothing on screen can.
                             #[cfg(feature = "remote-control")]
@@ -1846,6 +1854,10 @@ pub fn run() {
             popout::popout_pin,
             popout::popout_close,
             sticky::sticky_supported,
+            local_model::local_model_supported,
+            local_model::local_model_test,
+            local_model::local_model_ask,
+            local_model::local_model_stop,
             sticky::sticky_bind,
             sticky::sticky_rekey,
             sticky::sticky_close,

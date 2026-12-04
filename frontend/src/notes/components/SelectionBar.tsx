@@ -22,7 +22,7 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { usePortalTarget } from '../../components/portalTarget';
 import {
-    ArchiveIcon, CheckboxCheckedIcon, CheckboxIcon, CloseIcon, CopyIcon, FileTextIcon, PaletteIcon, PinIcon, PlusIcon, TagIcon, TrashIcon,
+    ArchiveIcon, CheckboxCheckedIcon, CheckboxIcon, CloseIcon, CopyIcon, FileTextIcon, PaletteIcon, PinIcon, PlusIcon, SparkleIcon, TagIcon, TrashIcon,
 } from '../../components/Icons';
 import { pushMessageToast } from '../../components/messageToastBus';
 import { normalizeLabel, type NoteCard, type NoteColor, MAX_LABEL_LENGTH } from '../model/notesModel';
@@ -45,9 +45,12 @@ interface SelectionBarProps {
     onClear: () => void;
     onSelectAll: () => void;
     allSelected: boolean;
+    /** "Ask your local model" about these notes (localModel/; the desktop
+     *  app with the setting on). Absent = no button. */
+    onAsk?: (cards: NoteCard[]) => void;
 }
 
-export function SelectionBar({ cards, actions, labels, bulk, onClear, onSelectAll, allSelected }: SelectionBarProps) {
+export function SelectionBar({ cards, actions, labels, bulk, onClear, onSelectAll, allSelected, onAsk }: SelectionBarProps) {
     const portalTarget = usePortalTarget();
     const [pop, setPop] = useState<Pop>(null);
     const scheduleOnServer = useTaskFeature('schedule') === true;
@@ -134,6 +137,9 @@ export function SelectionBar({ cards, actions, labels, bulk, onClear, onSelectAl
                 ><TrashIcon /></button>
                 <button type="button" className="notes-iconbtn notes-selectbar-extra" aria-label="Make copies" title="Make copies" onClick={() => { void duplicate(); }}><FileTextIcon /></button>
                 <button type="button" className="notes-iconbtn notes-selectbar-extra" aria-label="Copy as text" title="Copy as text" onClick={() => { void copyText(); }}><CopyIcon /></button>
+                {onAsk && (
+                    <button type="button" className="notes-iconbtn" aria-label="Ask your local model about the selected notes" title="Ask your local model" onClick={() => onAsk(cards)}><SparkleIcon /></button>
+                )}
             </div>
             {pop?.kind === 'color' && (
                 <Popover anchor={pop.anchor} onClose={() => setPop(null)} label="Colour for the selected notes">

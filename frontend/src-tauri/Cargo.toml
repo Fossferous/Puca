@@ -76,6 +76,14 @@ tauri-plugin-updater = { version = "2.11.0", default-features = false, features 
 # the build. NOT the updater builder's .timeout(), which would also cap the
 # download itself.
 tokio = { version = "1", features = ["time"] }
+# "Ask your local model" in Púca Notes (local_model.rs) posts the person's
+# chosen notes to a model server on this PC from HERE, not from the page, so
+# there is no CORS or browser local-network prompt. Both are already in the
+# app through the updater (same versions, nothing new is compiled): reqwest
+# with only the features the updater turns on, and rustls for the ring
+# provider reqwest needs installed before a client is built.
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Remember window size/position/maximized across launches (standard desktop-app behavior).
 tauri-plugin-window-state = "2"
 # Start with the OS, so a device can be reachable without someone launching the
