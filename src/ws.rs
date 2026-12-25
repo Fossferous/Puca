@@ -9862,7 +9862,7 @@ mod own_voice_tests {
                 }
             }
             out.push(("one device, a minute on", mint("sid-solo").await));
-            // 4. The bound per device: four of its connections LiveKit still
+            // 4. The bound per device: MAX_SEATS_PER_DEVICE of its connections
             // lists, and it is refused (not as a device too many).
             state.sfu_rooms.clear();
             state.sfu_minted.clear();
