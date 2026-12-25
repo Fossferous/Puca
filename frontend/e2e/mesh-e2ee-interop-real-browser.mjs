@@ -795,7 +795,18 @@ await run('bypass-caught', async () => {
             ck(await p.pages[1].evaluate(() => window.harness.hasVoice(2)), `${tag} precondition: the plaintext track arrived`);
             const heard = await hears(p.pages[1], 2);
             ck(ABSENT(heard), `${tag} SECURITY: none of it is heard while nothing shows it went through a transform`, fmt(heard));
-            if (!early) {
+            // PREMISE of the early-wraps-OFF half: this engine passes the
+            // offerer's frames by its transform. Edge 159 (2026-12) no longer
+            // does: the worker sees every frame and drops the plaintext, so
+            // there is no bypass for the audit to catch. Read from the
+            // worker's own counts; with no bypass, the audit's checks say
+            // SKIP (nothing heard is still required, above).
+            const through = !early ? await moved(p.pages[1], 2, 'open', 'audio') : null;
+            if (!early && through.seen > 20 && through.dropped === through.seen) {
+                sk(tag, `${cr.name} no longer passes the offerer's frames by its transform (the worker saw ${through.seen} and dropped them all): no bypass to audit`);
+                const still = await hears(p.pages[1], 2);
+                ck(ABSENT(still), `${tag} SECURITY: still nothing is heard`, fmt(still));
+            } else if (!early) {
                 const lost = await (async () => {
                     const until2 = Date.now() + 20_000;
                     while (Date.now() < until2) {
