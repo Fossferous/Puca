@@ -44,7 +44,7 @@ does not ship in a bundle, but it is a direct dependency and the fix is a
 patch release) and `parse5` 8.1.1 (GHSA-wp8c-jm64-5g84, high: a denial of
 service on a crafted surrogate pair; through jsdom, tests only). `tar` gained
 three identifiers (GHSA-343g-5v7x-x325, GHSA-5qxq-cgm8-6j7r,
-GHSA-9239-v992-p74f), each a denial of service while EXTRACTING a crafted
+GHSA-9239-v992-p74f), each a denial of service while READING (extracting or listing) a crafted
 archive, so its row's reasoning stands and they are added to it.
 
 ### Earlier — 2026-12-03

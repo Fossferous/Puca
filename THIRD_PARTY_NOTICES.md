@@ -341,7 +341,7 @@ Bundled into the zip that `integrations/decky` builds, which carries their licen
 | either@1.18.0 | MIT OR Apache-2.0 | wasm | https://github.com/rayon-rs/either |
 | elliptic-curve@0.13.8 | Apache-2.0 OR MIT | backend | https://github.com/RustCrypto/traits/tree/master/elliptic-curve |
 | email_address@0.2.9 | MIT | backend | https://github.com/johnstonskj/rust-email_address.git |
-| email-encoding@0.4.3 | MIT OR Apache-2.0 | backend | https://github.com/lettre/email-encoding |
+| email-encoding@0.4.4 | MIT OR Apache-2.0 | backend | https://github.com/lettre/email-encoding |
 | embed_plist@1.2.2 | MIT OR Apache-2.0 | desktop | https://github.com/nvzqz/embed-plist-rs |
 | embed-resource@3.0.11 | MIT | desktop, puca-agent, puca-service | https://github.com/nabijaczleweli/rust-embed-resource |
 | encoding_rs@0.8.35 | (Apache-2.0 OR MIT) AND BSD-3-Clause | backend, puca-service, puca-waker | https://github.com/hsivonen/encoding_rs |
@@ -402,7 +402,7 @@ Bundled into the zip that `integrations/decky` builds, which carries their licen
 | generic-array@0.14.9 | MIT | backend, puca-agent, puca-rtc, puca-service, puca-spike-fswap, puca-ua, puca-waker | https://github.com/fizyk20/generic-array.git |
 | gethostname@1.1.0 | Apache-2.0 | desktop, puca-agent, puca-capture, puca-encode, puca-input, puca-rtc, puca-spike-fswap, puca-spike-s5 | https://codeberg.org/swsnr/gethostname.rs.git |
 | getrandom@0.2.17 | MIT OR Apache-2.0 | backend, desktop, puca-agent, puca-games, puca-rtc, puca-service, puca-spike-fswap, puca-ua, puca-waker, wasm | https://github.com/rust-random/getrandom |
-| getrandom@0.3.4 | MIT OR Apache-2.0 | desktop, puca-agent, puca-rtc, puca-spike-fswap | https://github.com/rust-random/getrandom |
+| getrandom@0.3.4 | MIT OR Apache-2.0 | backend, desktop, puca-agent, puca-rtc, puca-service, puca-spike-fswap, puca-waker | https://github.com/rust-random/getrandom |
 | getrandom@0.4.3 | MIT OR Apache-2.0 | backend, desktop, puca-agent, puca-rtc, puca-service, puca-spike-fswap, puca-waker | https://github.com/rust-random/getrandom |
 | ghash@0.5.1 | Apache-2.0 OR MIT | backend, puca-agent | https://github.com/RustCrypto/universal-hashes |
 | gio-sys@0.18.1 | MIT | desktop | https://github.com/gtk-rs/gtk-rs-core |
@@ -490,7 +490,7 @@ Bundled into the zip that `integrations/decky` builds, which carries their licen
 | keyboard-types@0.7.0 | MIT OR Apache-2.0 | desktop | https://github.com/pyfisch/keyboard-types |
 | kstring@2.0.2 | MIT OR Apache-2.0 | wasm | https://github.com/cobalt-org/kstring |
 | lazy_static@1.5.0 | MIT OR Apache-2.0 | backend, puca-agent, puca-rtc, puca-spike-fswap, wasm | https://github.com/rust-lang-nursery/lazy-static.rs |
-| lettre@0.11.24 | MIT | backend | https://github.com/lettre/lettre |
+| lettre@0.11.26 | MIT | backend | https://github.com/lettre/lettre |
 | lewton@0.10.2 | MIT OR Apache-2.0 | wasm | https://github.com/RustAudio/lewton |
 | libappindicator-sys@0.9.0 | Apache-2.0 OR MIT | desktop |  |
 | libappindicator@0.9.0 | Apache-2.0 OR MIT | desktop |  |
@@ -638,7 +638,7 @@ Bundled into the zip that `integrations/decky` builds, which carries their licen
 | quick-xml@0.41.0 | MIT | desktop | https://github.com/tafia/quick-xml |
 | quote@1.0.47 | MIT OR Apache-2.0 | backend, desktop, puca-agent, puca-capture, puca-encode, puca-games, puca-input, puca-rtc, puca-service, puca-spike-fswap, puca-spike-s5, puca-ua, puca-waker, wasm | https://github.com/dtolnay/quote |
 | quoted_printable@0.5.2 | 0BSD | backend | https://github.com/staktrace/quoted-printable |
-| r-efi@5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | desktop, puca-agent, puca-rtc, puca-spike-fswap | https://github.com/r-efi/r-efi |
+| r-efi@5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | backend, desktop, puca-agent, puca-rtc, puca-service, puca-spike-fswap, puca-waker | https://github.com/r-efi/r-efi |
 | r-efi@6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | backend, desktop, puca-agent, puca-rtc, puca-service, puca-spike-fswap, puca-waker | https://github.com/r-efi/r-efi |
 | rand_chacha@0.3.1 | MIT OR Apache-2.0 | backend, desktop, puca-games, puca-service, puca-waker, wasm | https://github.com/rust-random/rand |
 | rand_chacha@0.9.0 | MIT OR Apache-2.0 | desktop, puca-agent, puca-rtc, puca-spike-fswap | https://github.com/rust-random/rand |
@@ -706,7 +706,7 @@ Bundled into the zip that `integrations/decky` builds, which carries their licen
 | serde_core@1.0.229 | MIT OR Apache-2.0 | backend, desktop, puca-agent, puca-capture, puca-encode, puca-input, puca-rtc, puca-service, puca-spike-fswap, puca-spike-s5, puca-ua, puca-waker, wasm | https://github.com/serde-rs/serde |
 | serde_derive_internals@0.29.1 | MIT OR Apache-2.0 | desktop | https://github.com/serde-rs/serde |
 | serde_derive@1.0.229 | MIT OR Apache-2.0 | backend, desktop, puca-agent, puca-capture, puca-encode, puca-input, puca-rtc, puca-service, puca-spike-fswap, puca-spike-s5, puca-ua, puca-waker, wasm | https://github.com/serde-rs/serde |
-| serde_json@1.0.151 | MIT OR Apache-2.0 | backend, desktop, puca-agent, puca-input, puca-service, puca-spike-s5, puca-ua, puca-waker | https://github.com/serde-rs/json |
+| serde_json@1.0.157 | MIT OR Apache-2.0 | backend, desktop, puca-agent, puca-input, puca-service, puca-spike-s5, puca-ua, puca-waker | https://github.com/serde-rs/json |
 | serde_path_to_error@0.1.20 | MIT OR Apache-2.0 | backend | https://github.com/dtolnay/path-to-error |
 | serde_repr@0.1.21 | MIT OR Apache-2.0 | desktop | https://github.com/dtolnay/serde-repr |
 | serde_spanned@0.6.9 | MIT OR Apache-2.0 | desktop | https://github.com/toml-rs/toml |
@@ -884,7 +884,7 @@ Bundled into the zip that `integrations/decky` builds, which carries their licen
 | want@0.3.1 | MIT | backend, desktop, puca-service, puca-waker | https://github.com/seanmonstar/want |
 | wasapi@0.22.0 | MIT | desktop | https://github.com/HEnquist/wasapi-rs |
 | wasi@0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | backend, desktop, puca-agent, puca-games, puca-rtc, puca-service, puca-spike-fswap, puca-ua, puca-waker, wasm | https://github.com/bytecodealliance/wasi |
-| wasip2@1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | desktop, puca-agent, puca-rtc, puca-spike-fswap | https://github.com/bytecodealliance/wasi-rs |
+| wasip2@1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | backend, desktop, puca-agent, puca-rtc, puca-service, puca-spike-fswap, puca-waker | https://github.com/bytecodealliance/wasi-rs |
 | wasite@0.1.0 | Apache-2.0 OR BSL-1.0 OR MIT | backend | https://github.com/ardaku/wasite |
 | wasm-bindgen-futures@0.4.77 | MIT OR Apache-2.0 | backend, desktop, puca-service, puca-waker | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/futures |
 | wasm-bindgen-macro-support@0.2.127 | MIT OR Apache-2.0 | backend, desktop, puca-service, puca-waker, wasm | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro-support |
@@ -966,8 +966,8 @@ Bundled into the zip that `integrations/decky` builds, which carries their licen
 | windows-strings@0.5.1 | MIT OR Apache-2.0 | backend, desktop | https://github.com/microsoft/windows-rs |
 | windows-sys@0.45.0 | MIT OR Apache-2.0 | desktop | https://github.com/microsoft/windows-rs |
 | windows-sys@0.48.0 | MIT OR Apache-2.0 | backend | https://github.com/microsoft/windows-rs |
-| windows-sys@0.52.0 | MIT OR Apache-2.0 | desktop, puca-service | https://github.com/microsoft/windows-rs |
-| windows-sys@0.59.0 | MIT OR Apache-2.0 | backend, desktop, puca-agent, puca-capture, puca-encode, puca-input, puca-rtc, puca-service, puca-spike-fswap, puca-spike-s5, puca-waker | https://github.com/microsoft/windows-rs |
+| windows-sys@0.52.0 | MIT OR Apache-2.0 | backend, desktop, puca-agent, puca-capture, puca-encode, puca-input, puca-rtc, puca-service, puca-spike-fswap, puca-spike-s5, puca-waker | https://github.com/microsoft/windows-rs |
+| windows-sys@0.59.0 | MIT OR Apache-2.0 | desktop, puca-agent, puca-service | https://github.com/microsoft/windows-rs |
 | windows-sys@0.60.2 | MIT OR Apache-2.0 | desktop | https://github.com/microsoft/windows-rs |
 | windows-sys@0.61.2 | MIT OR Apache-2.0 | backend, desktop, puca-service, puca-waker, wasm | https://github.com/microsoft/windows-rs |
 | windows-targets@0.42.2 | MIT OR Apache-2.0 | desktop | https://github.com/microsoft/windows-rs |
@@ -986,7 +986,7 @@ Bundled into the zip that `integrations/decky` builds, which carries their licen
 | winnow@1.0.4 | MIT | desktop, puca-agent, puca-service | https://github.com/winnow-rs/winnow |
 | winreg@0.10.1 | MIT | desktop | https://github.com/gentoo90/winreg-rs |
 | winreg@0.55.0 | MIT | desktop, puca-agent, puca-service | https://github.com/gentoo90/winreg-rs |
-| wit-bindgen@0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | desktop, puca-agent, puca-rtc, puca-spike-fswap | https://github.com/bytecodealliance/wit-bindgen |
+| wit-bindgen@0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | backend, desktop, puca-agent, puca-rtc, puca-service, puca-spike-fswap, puca-waker | https://github.com/bytecodealliance/wit-bindgen |
 | writeable@0.6.4 | Unicode-3.0 | backend, desktop, puca-service, puca-waker | https://github.com/unicode-org/icu4x |
 | wry@0.55.1 | Apache-2.0 OR MIT | desktop | https://github.com/tauri-apps/wry |
 | x11-dl@2.21.0 | MIT | desktop | https://github.com/AltF02/x11-rs.git |
