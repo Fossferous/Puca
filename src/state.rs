@@ -1132,7 +1132,7 @@ pub struct AppState {
     /// what makes a session that outlived a restart known here at all. Backs
     /// node-global egress admission control and every SFU ejection.
     pub sfu_rooms: DashMap<String, crate::sfu::SfuRoomUsage>,
-    /// Which LiveKit identities (`u<id>#<nonce>`) each SESSION (JWT `sid`)
+    /// Which LiveKit identities (`u<id>#<nonce>.<device tag>`, see sfu::device_tag) each SESSION (JWT `sid`)
     /// minted, keyed by (user, sid, LiveKit room). LiveKit identities are
     /// minted per token request, not per socket, so this is the only way to
     /// tell a PC's session in a call from the phone's when "Move here" must

@@ -6110,7 +6110,7 @@ async fn evict_sweep(state: &Arc<AppState>, server_id: &str, retries_left: u8) {
                     continue;
                 }
             }
-            // Distinct user ids currently in this SFU room (identities are u<id>#<nonce>).
+            // Distinct user ids currently in this SFU room (identities are u<id>#<nonce>, a session's with .<device tag>).
             let mut uids: std::collections::HashSet<i64> = std::collections::HashSet::new();
             for ident in r.participants.keys().chain(r.reservations.keys()) {
                 if let Some(uid) = crate::sfu::user_id_from_identity(ident) {
@@ -9736,6 +9736,318 @@ mod own_voice_tests {
         assert_eq!(on_phone, vec![phone.conn]);
         assert!(pc_minted.is_empty(), "a confirmed cut forgets the identity: {pc_minted:?}");
         assert_eq!(phone_minted, vec![phone_identity.clone()], "the phone's attribution stays");
+        assert_eq!(seen.len(), 1, "exactly one LiveKit session is cut");
+        assert!(seen[0].body.contains(&pc_identity), "the PC's: {}", seen[0].body);
+        assert!(!seen[0].body.contains(&phone_identity), "never the phone's");
+    }
+
+    /// "This call is already open on your maximum number of devices" for a
+    /// user with two devices or one (field report, 2026-12-22). The cap
+    /// counted LiveKit IDENTITIES, and a device mints a new one on every
+    /// join: its dead session from before a drop (still listed until LiveKit
+    /// times it out) and its own tries that never connected (held 60 s) each
+    /// counted as a device. It now counts devices, by the device tag each
+    /// identity carries (so a restart, which forgets who minted what, changes
+    /// nothing); a device's own earlier identities, joined or not, do not
+    /// count against it and are bounded per device instead.
+    #[tokio::test]
+    async fn the_sfu_device_cap_counts_devices_not_a_devices_own_reconnects() {
+        use crate::sfu::resync_tests::{livekit_stand_in, no_env_proxy};
+        use axum::response::IntoResponse;
+        let Some(pool) = crate::migrator::test_pool(2).await else { return };
+        no_env_proxy();
+        let (a, b, server, _voice, sfu, _text) = fixture(&pool).await;
+        let state = AppState::new(pool.clone(), "test-secret".into(), None, Arc::new(crate::wake::NullWake));
+        let lk_room = crate::sfu::room_name_for_channel(sfu as i64);
+        let claims = |sid: &str| -> crate::auth::Claims {
+            serde_json::from_value(serde_json::json!({
+                "sub": a, "username": "a", "exp": chrono::Utc::now().timestamp() + 3600, "sid": sid,
+            }))
+            .expect("claims")
+        };
+        let mint = |sid: &'static str| {
+            let state = state.clone();
+            let c = claims(sid);
+            async move {
+                let resp = crate::sfu::get_sfu_token(
+                    axum::extract::State(state),
+                    axum::extract::Path(sfu as i64),
+                    axum::Extension(c),
+                )
+                .await
+                .into_response();
+                let status = resp.status();
+                let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+                let text = String::from_utf8_lossy(&body).to_string();
+                let identity = serde_json::from_slice::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v["identity"].as_str().map(str::to_string));
+                (status, identity, text)
+            }
+        };
+        // LiveKit says this identity joined (what participant_joined records).
+        let joined = |id: &str| {
+            let mut u = state.sfu_rooms.entry(lk_room.clone()).or_default();
+            u.reservations.remove(id);
+            u.participants.insert(id.to_string(), std::time::Instant::now());
+        };
+        let reserved = |sid: &str| -> usize {
+            let mine: Vec<String> = state
+                .sfu_minted
+                .get(&(a as i64, sid.to_string(), lk_room.clone()))
+                .map(|m| m.iter().map(|m| m.identity.clone()).collect())
+                .unwrap_or_default();
+            state.sfu_rooms.get(&lk_room).map_or(0, |u| mine.iter().filter(|i| u.reservations.contains_key(*i)).count())
+        };
+        let (base, _srv) = livekit_stand_in(vec![], None).await;
+        let run = async {
+            let mut out = Vec::new();
+            // 1. The PC and the phone in the call; the phone drops, and joins
+            // again while LiveKit still lists its dead session.
+            let (s, pc, _) = mint("sid-pc").await;
+            assert_eq!(s, 200, "fixture: the PC mints");
+            joined(&pc.expect("pc identity"));
+            let (s, phone, _) = mint("sid-phone").await;
+            assert_eq!(s, 200, "fixture: the phone mints");
+            joined(&phone.expect("phone identity"));
+            out.push(("the phone joining again beside the PC", mint("sid-phone").await));
+            // 2. ...and its first try at that never connected: it tries again.
+            // ...and its first try at that never connected: the second
+            // replaces it.
+            let phone_second = mint("sid-phone").await;
+            let phone_reserved = reserved("sid-phone");
+            // ...and after a backend restart (every release), which forgets
+            // who minted what while LiveKit keeps the call.
+            state.sfu_minted.clear();
+            state.sfu_rooms.alter(&lk_room, |_, mut u| {
+                u.reservations.clear();
+                u
+            });
+            out.push(("the phone joining again after a restart", mint("sid-phone").await));
+            // CONTROL: a third device is still refused, with the old words,
+            // by the device count alone (the PC and the phone joined, nothing
+            // reserved: two seats of three).
+            state.sfu_rooms.alter(&lk_room, |_, mut u| {
+                u.reservations.clear();
+                u
+            });
+            let third = mint("sid-laptop").await;
+            // 3. One device alone, its dead session still listed, and three
+            // tries that never connected: each replaces the last (the field
+            // report's one-device case). Tokens collected this way cannot
+            // all join: a_join_past_the_users_seat_cap_is_taken_out_again.
+            state.sfu_rooms.clear();
+            state.sfu_minted.clear();
+            let dead = {
+                let (st, id, _) = mint("sid-solo").await;
+                assert_eq!(st, axum::http::StatusCode::OK, "fixture: the first join");
+                id.expect("identity")
+            };
+            state.sfu_rooms.alter(&lk_room, |_, mut u| {
+                u.reservations.remove(&dead);
+                u.participants.insert(dead.clone(), std::time::Instant::now());
+                u
+            });
+            out.push(("one device, try 1", mint("sid-solo").await));
+            out.push(("one device, try 2", mint("sid-solo").await));
+            let solo_reserved = reserved("sid-solo");
+            // ...a third try inside the same minute is held off: one device
+            // is given at most MAX_MINTS_PER_DEVICE_PER_WINDOW tokens a
+            // minute (they stay valid, so they could all join at once), and
+            // a minute on it is given one again.
+            let solo_burst = mint("sid-solo").await;
+            if let Some(mut m) = state.sfu_minted.get_mut(&(a as i64, "sid-solo".to_string(), lk_room.clone())) {
+                for m in m.iter_mut() {
+                    m.at = std::time::Instant::now() - std::time::Duration::from_secs(61);
+                }
+            }
+            out.push(("one device, a minute on", mint("sid-solo").await));
+            // 4. The bound per device: MAX_SEATS_PER_DEVICE of its connections
+            // lists, and it is refused (not as a device too many).
+            state.sfu_rooms.clear();
+            state.sfu_minted.clear();
+            let mut under_bound = Vec::new();
+            for _ in 0..crate::sfu::MAX_SEATS_PER_DEVICE {
+                let (s, id, _) = mint("sid-flood").await;
+                under_bound.push(s);
+                if let Some(id) = id {
+                    joined(&id);
+                }
+            }
+            let flood = (under_bound, mint("sid-flood").await);
+            // 5. A legacy token (no sid) is counted as before: two seats refuse.
+            state.sfu_rooms.clear();
+            state.sfu_minted.clear();
+            let (s1, _, _) = mint("").await;
+            let (s2, _, _) = mint("").await;
+            let legacy = mint("").await;
+            (out, (phone_second, phone_reserved), third, (solo_reserved, solo_burst), flood, (s1, s2), legacy)
+        };
+        let (out, (phone_second, phone_reserved), third, (solo_reserved, solo_burst), flood, legacy_first, legacy) =
+            crate::sfu::TEST_LIVEKIT.scope(base, run).await;
+        cleanup(&pool, &[a, b], &server).await;
+
+        for (what, (status, identity, text)) in &out {
+            assert_eq!(*status, 200, "{what}: minted, not refused as a device too many ({text})");
+            assert!(identity.is_some(), "{what}: a token");
+        }
+        assert_eq!(phone_second.0, axum::http::StatusCode::OK, "the phone's second try replaces its first: {}", phone_second.2);
+        assert_eq!(phone_reserved, 1, "the phone holds one unused token, its latest");
+        assert_eq!(solo_reserved, 1, "one device holds one unused token, its latest");
+        assert_eq!(solo_burst.0, axum::http::StatusCode::CONFLICT, "a fourth token in a minute is refused");
+        assert!(solo_burst.2.contains("still closing"), "as this device's, not a device too many: {}", solo_burst.2);
+        assert_eq!(third.0, axum::http::StatusCode::CONFLICT, "CONTROL: a third device is refused");
+        assert!(third.2.contains("maximum number of devices"), "with the device words: {}", third.2);
+        let (under_bound, flood) = flood;
+        assert!(under_bound.iter().all(|s| *s == 200), "one device's reconnects under its bound all mint: {under_bound:?}");
+        assert_eq!(flood.0, axum::http::StatusCode::CONFLICT, "a device's own connections are bounded");
+        assert!(flood.2.contains("still closing"), "and told so, not 'maximum number of devices': {}", flood.2);
+        assert_eq!(legacy_first, (axum::http::StatusCode::OK, axum::http::StatusCode::OK), "fixture: legacy mints");
+        assert_eq!(legacy.0, axum::http::StatusCode::CONFLICT, "a legacy token's seats still count each");
+    }
+
+    /// The seat cap again at JOIN: a token is valid for 20 minutes and its
+    /// reservation for one, so tokens minted a minute apart could all join.
+    /// A join past MAX_OWN_SEATS is removed from LiveKit; the seats that
+    /// joined before it stay (the control: the third join is kept).
+    #[tokio::test]
+    async fn a_join_past_the_users_seat_cap_is_taken_out_again() {
+        use crate::sfu::resync_tests::{asked, livekit_stand_in, no_env_proxy};
+        let Some(pool) = crate::migrator::test_pool(2).await else { return };
+        no_env_proxy();
+        let (a, b, server, _voice, sfu, _text) = fixture(&pool).await;
+        let state = AppState::new(pool.clone(), "test-secret".into(), None, Arc::new(crate::wake::NullWake));
+        let lk_room = crate::sfu::room_name_for_channel(sfu as i64);
+        let (base, srv) = livekit_stand_in(
+            vec![
+                ("/twirp/livekit.RoomService/UpdateParticipant", 200, "{}".to_string()),
+                ("/twirp/livekit.RoomService/RemoveParticipant", 200, "{}".to_string()),
+            ],
+            None,
+        )
+        .await;
+        let join = |id: &str| {
+            state.sfu_rooms.entry(lk_room.clone()).or_default().participants.insert(id.to_string(), std::time::Instant::now());
+        };
+        let ids: Vec<String> = (1..=crate::sfu::MAX_OWN_SEATS + 1).map(|n| format!("u{a}#0000000{n}")).collect();
+        let run = async {
+            // All four are listed before any check runs (a burst): the
+            // third's check, run first, must keep it all the same.
+            for id in &ids {
+                join(id);
+            }
+            let last_allowed = ids[crate::sfu::MAX_OWN_SEATS - 1].clone();
+            crate::sfu::reauth_join_for_test(&state, &lk_room, &last_allowed, sfu as i64, a as i64).await;
+            let kept = state.sfu_rooms.get(&lk_room).map_or(0, |u| usize::from(u.participants.contains_key(&last_allowed)) * crate::sfu::MAX_OWN_SEATS);
+            let over = ids[crate::sfu::MAX_OWN_SEATS].clone();
+            crate::sfu::reauth_join_for_test(&state, &lk_room, &over, sfu as i64, a as i64).await;
+            let after = state.sfu_rooms.get(&lk_room).map(|u| u.participants.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+            (kept, over, after)
+        };
+        let (kept, over, after) = crate::sfu::TEST_LIVEKIT.scope(base, run).await;
+        let seen = asked(srv).await;
+        cleanup(&pool, &[a, b], &server).await;
+
+        // The stand-in checks each request's path in order: the join at the
+        // cap is only re-granted, the one past it removed.
+        assert_eq!(kept, crate::sfu::MAX_OWN_SEATS, "an earlier join is kept, though the user is over the cap when its check runs");
+        assert_eq!(seen.len(), 2, "a re-grant, then one removal");
+        assert!(seen[1].body.contains(&over), "of the newest: {}", seen[1].body);
+        assert!(!seen[1].body.contains(&ids[0]), "never an earlier seat: {}", seen[1].body);
+        assert!(!after.contains(&over), "and it is gone from the room: {after:?}");
+        assert_eq!(after.len(), crate::sfu::MAX_OWN_SEATS, "the seats before it stay: {after:?}");
+    }
+
+    /// A join past the seat cap whose removal LiveKit does not confirm is
+    /// owed a CUT: the resync answers a join check with the permission check
+    /// alone, which this member passes, and the seat would stay.
+    #[tokio::test]
+    async fn an_unconfirmed_seat_cap_removal_is_owed_a_cut() {
+        use crate::sfu::resync_tests::{asked, livekit_stand_in, no_env_proxy};
+        let Some(pool) = crate::migrator::test_pool(2).await else { return };
+        no_env_proxy();
+        let (a, b, server, _voice, sfu, _text) = fixture(&pool).await;
+        let state = AppState::new(pool.clone(), "test-secret".into(), None, Arc::new(crate::wake::NullWake));
+        let lk_room = crate::sfu::room_name_for_channel(sfu as i64);
+        let (base, srv) =
+            livekit_stand_in(vec![("/twirp/livekit.RoomService/RemoveParticipant", 500, "{}".to_string())], None).await;
+        let ids: Vec<String> = (1..=crate::sfu::MAX_OWN_SEATS + 1).map(|n| format!("u{a}#0000000{n}")).collect();
+        let run = async {
+            for id in &ids {
+                state.sfu_rooms.entry(lk_room.clone()).or_default().participants.insert(id.clone(), std::time::Instant::now());
+            }
+            let over = ids[crate::sfu::MAX_OWN_SEATS].clone();
+            crate::sfu::reauth_join_for_test(&state, &lk_room, &over, sfu as i64, a as i64).await;
+            state.sfu_rooms.get(&lk_room).and_then(|u| u.recheck.get(&over).map(|m| m.what))
+        };
+        let owed = crate::sfu::TEST_LIVEKIT.scope(base, run).await;
+        let _ = asked(srv).await;
+        cleanup(&pool, &[a, b], &server).await;
+        assert_eq!(owed, Some(crate::sfu::Recheck::Cut), "a cut is owed, not a join check");
+    }
+
+    /// Move here after a backend restart: sfu_minted is gone, and the PC's
+    /// LiveKit session is found by its device tag instead (the phone's kept).
+    #[tokio::test]
+    async fn move_here_after_a_restart_cuts_the_pcs_session_by_its_tag() {
+        use crate::sfu::resync_tests::{asked, livekit_stand_in, no_env_proxy};
+        use axum::response::IntoResponse;
+        let Some(pool) = crate::migrator::test_pool(4).await else { return };
+        no_env_proxy();
+        let (a, b, server, _voice, sfu, _text) = fixture(&pool).await;
+        let state = AppState::new(pool.clone(), "test-secret".into(), None, Arc::new(crate::wake::NullWake));
+        let room = format!("voice_{sfu}");
+        let lk_room = crate::sfu::room_name_for_channel(sfu as i64);
+        let claims = |sid: &str| -> crate::auth::Claims {
+            serde_json::from_value(serde_json::json!({
+                "sub": a, "username": "a", "exp": chrono::Utc::now().timestamp() + 3600, "sid": sid,
+            }))
+            .expect("claims")
+        };
+        let (base, srv) = livekit_stand_in(
+            vec![("/twirp/livekit.RoomService/RemoveParticipant", 200, "{}".to_string())],
+            None,
+        )
+        .await;
+        let mint = |sid: &'static str| {
+            let state = state.clone();
+            let c = claims(sid);
+            async move {
+                let resp = crate::sfu::get_sfu_token(
+                    axum::extract::State(state),
+                    axum::extract::Path(sfu as i64),
+                    axum::Extension(c),
+                )
+                .await
+                .into_response();
+                assert_eq!(resp.status(), 200, "fixture: the mint answers");
+                let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+                let v: serde_json::Value = serde_json::from_slice(&body).expect("json");
+                v["identity"].as_str().expect("identity").to_string()
+            }
+        };
+        let joined = |id: &str| {
+            let mut u = state.sfu_rooms.entry(lk_room.clone()).or_default();
+            u.reservations.remove(id);
+            u.participants.insert(id.to_string(), std::time::Instant::now());
+        };
+        let mut pc = Sock::open(&state, a, "a", "sid-pc");
+        let mut phone = Sock::open(&state, a, "a", "sid-phone");
+        let run = async {
+            let pc_identity = mint("sid-pc").await;
+            joined(&pc_identity);
+            pc.join(&state, &room).await.expect("pc joins");
+            let phone_identity = mint("sid-phone").await;
+            joined(&phone_identity);
+            // The restart: who minted what is forgotten; LiveKit kept both.
+            state.sfu_minted.clear();
+            phone.take_over(&state, &room).await.expect("phone takes over");
+            (pc_identity, phone_identity)
+        };
+        let (pc_identity, phone_identity) = crate::sfu::TEST_LIVEKIT.scope(base, run).await;
+        let seen = asked(srv).await;
+        cleanup(&pool, &[a, b], &server).await;
+
         assert_eq!(seen.len(), 1, "exactly one LiveKit session is cut");
         assert!(seen[0].body.contains(&pc_identity), "the PC's: {}", seen[0].body);
         assert!(!seen[0].body.contains(&phone_identity), "never the phone's");
