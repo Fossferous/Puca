@@ -96,9 +96,9 @@ const RESERVATION_TTL: Duration = Duration::from_secs(60);
 /// nothing — while bounding how long a just-revoked member can still join.
 const TOKEN_TTL_SECS: u64 = 20 * 60;
 
-/// The most of its own seats one DEVICE (session) may hold in a room, joined
-/// or only minted: a connection LiveKit has not yet seen go, and the one
-/// replacing it. Past it, it is told its last connection is still closing;
+/// The most of its own seats one DEVICE (session) may hold in a room: a
+/// connection LiveKit has not yet seen go, and the one replacing it (its
+/// earlier tries that never joined are dropped when it asks again). Past it, it is told its last connection is still closing;
 /// reservations go after [`RESERVATION_TTL`].
 pub(crate) const MAX_SEATS_PER_DEVICE: usize = 2;
 
@@ -2314,6 +2314,16 @@ fn device_tag(secret: &str, room: &str, user_id: i64, sid: &str) -> Option<Strin
     Some(hex::encode(&mac.finalize().into_bytes()[..8]))
 }
 
+/// Forget the reservations in `room` of the device whose tag is `mine` (none:
+/// a legacy token, whose reservations cannot be told apart, keeps them).
+fn drop_own_reservations(state: &AppState, room: &str, user_id: i64, mine: Option<&str>) {
+    let Some(mine) = mine else { return };
+    let prefix = format!("u{user_id}#");
+    if let Some(mut u) = state.sfu_rooms.get_mut(room) {
+        u.reservations.retain(|id, _| !(id.starts_with(&prefix) && tag_of(id) == Some(mine)));
+    }
+}
+
 /// How many connections of `user_id` LiveKit has joined to `room`.
 fn joined_seats(state: &AppState, room: &str, user_id: i64) -> usize {
     let prefix = format!("u{user_id}#");
@@ -2875,12 +2885,11 @@ async fn reauth_join(state: &AppState, cfg: &SfuConfig, room: &str, identity: &s
         // The mint-time cap again, for joined seats: a join token is valid
         // for TOKEN_TTL_SECS and its reservation only for RESERVATION_TTL,
         // so tokens minted a minute apart could all join at once. A join
-        // past MAX_OWN_SEATS is taken out again; the seats that joined
-        // before it stay.
+        // past MAX_OWN_SEATS is taken out again.
         let joined = joined_seats(state, room, uid);
         if joined > MAX_OWN_SEATS {
             tracing::warn!(
-                "SFU join re-auth: user {} joined sfu channel {} on {} connections, past the {} allowed; removing the newest",
+                "SFU join re-auth: user {} joined sfu channel {} on {} connections, past the {} allowed; removing this join",
                 uid,
                 cid,
                 joined,
@@ -2888,7 +2897,9 @@ async fn reauth_join(state: &AppState, cfg: &SfuConfig, room: &str, identity: &s
             );
             let gone = remove_identities(state, cfg, room, &[identity.to_string()]).await;
             if gone.removed == 0 {
-                owe(state, &[(room.to_string(), identity.to_string())], Recheck::JoinCheck);
+                // A Cut, not a JoinCheck: the resync answers a JoinCheck with
+                // the permission check alone, which this member passes.
+                owe(state, &[(room.to_string(), identity.to_string())], Recheck::Cut);
             }
             return;
         }
@@ -3131,6 +3142,11 @@ pub async fn get_sfu_token(
     // small race between concurrent mints is acceptable for human-scale rooms —
     // the budget already carries bufferbloat headroom.
     {
+        // This device's own tokens that never joined are replaced by this
+        // one: it is asking again because they did not connect. They stay
+        // valid, but a join past MAX_OWN_SEATS is taken out again
+        // (reauth_join), so the bound holds without them.
+        drop_own_reservations(&state, &room, claims.sub, mine.as_deref());
         let usage = state.sfu_rooms.get(&room);
         let occupancy = usage.as_ref().map_or(0, |u| u.participants.len() + u.reservations.len());
         let seats = usage.as_ref().map(|u| own_seats(u, claims.sub, mine.as_deref())).unwrap_or_default();
@@ -6179,7 +6195,7 @@ mod device_tag_tests {
         assert_ne!(t("sfu_8", 5, "sid-pc").as_deref(), Some(pc.as_str()), "and the same session's in another room");
         assert_ne!(t("sfu_7", 6, "sid-pc").as_deref(), Some(pc.as_str()), "and another user's");
         assert_ne!(device_tag("other", "sfu_7", 5, "sid-pc").as_deref(), Some(pc.as_str()), "keyed by the secret");
-        assert!(!pc.contains("sid"), "the session id is not in it");
+        assert!(pc.len() == 16 && pc.bytes().all(|b| b.is_ascii_hexdigit()), "16 hex digits of a MAC, nothing of the session id: {pc}");
         assert_eq!(t("sfu_7", 5, ""), None, "a legacy token has none");
 
         let id = format!("u5#0a0b0c0d.{pc}");
