@@ -41,10 +41,12 @@ export function rtcEventLogSettled(): Promise<void> {
     return chain;
 }
 
-/** `u<id>#<per-connection nonce>` (a LiveKit identity, sfu.rs) becomes
- *  `u<id>` wherever it appears in a text. */
+/** `u<id>#<per-connection nonce>`, with `.<device tag>` from a session's
+ *  token (a LiveKit identity, sfu.rs), becomes `u<id>` wherever it appears in
+ *  a text: the tag names one session in one room, as the nonce names one
+ *  connection. A full stop after an identity is not taken with it. */
 export function identityFree(text: string): string {
-    return text.replace(/\bu(\d+)#[\w-]+/g, 'u$1');
+    return text.replace(/\bu(\d+)#[\w-]+(?:\.[0-9a-f]+)?/g, 'u$1');
 }
 
 /** livekit-client's CryptorErrorReason, by number. Pinned against the real

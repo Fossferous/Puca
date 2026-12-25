@@ -97,10 +97,18 @@ const RESERVATION_TTL: Duration = Duration::from_secs(60);
 const TOKEN_TTL_SECS: u64 = 20 * 60;
 
 /// The most of its own seats one DEVICE (session) may hold in a room, joined
-/// or only minted: a connection LiveKit has not yet seen go, and two tries
-/// that have not connected. Past it, it is told its last connection is still
-/// closing; reservations go after [`RESERVATION_TTL`].
-pub(crate) const MAX_SEATS_PER_DEVICE: usize = 3;
+/// or only minted: a connection LiveKit has not yet seen go, and the one
+/// replacing it. Past it, it is told its last connection is still closing;
+/// reservations go after [`RESERVATION_TTL`].
+pub(crate) const MAX_SEATS_PER_DEVICE: usize = 2;
+
+/// The most seats one USER may hold in a room, minted or joined, all devices
+/// together: the desktop, and the phone's dead connection beside the one
+/// replacing it - what joining again after a drop needs, and no more. Every
+/// seat is charged at worst case by egress admission, so this is also what
+/// one member can hold of the node's budget per room. Joins are held to it
+/// too ([`reauth_join`]): tokens collected earlier do not get past it.
+pub(crate) const MAX_OWN_SEATS: usize = 3;
 
 /// Max devices one user may be in a room's call on at once (desktop + phone).
 /// A hard cap so a single member can't mint unbounded reservations and exhaust
@@ -2306,6 +2314,12 @@ fn device_tag(secret: &str, room: &str, user_id: i64, sid: &str) -> Option<Strin
     Some(hex::encode(&mac.finalize().into_bytes()[..8]))
 }
 
+/// How many connections of `user_id` LiveKit has joined to `room`.
+fn joined_seats(state: &AppState, room: &str, user_id: i64) -> usize {
+    let prefix = format!("u{user_id}#");
+    state.sfu_rooms.get(room).map_or(0, |u| u.participants.keys().filter(|i| i.starts_with(&prefix)).count())
+}
+
 /// The device tag of an identity [`device_tag`] went into, or none (an
 /// identity minted before tags, or by a legacy token).
 fn tag_of(identity: &str) -> Option<&str> {
@@ -2858,6 +2872,26 @@ async fn resolve_serialized(
 async fn reauth_join(state: &AppState, cfg: &SfuConfig, room: &str, identity: &str, cid: i64, uid: i64) {
     let (access, _serial) = resolve_serialized(state, cid, uid).await;
     if sfu_entitled(&access) {
+        // The mint-time cap again, for joined seats: a join token is valid
+        // for TOKEN_TTL_SECS and its reservation only for RESERVATION_TTL,
+        // so tokens minted a minute apart could all join at once. A join
+        // past MAX_OWN_SEATS is taken out again; the seats that joined
+        // before it stay.
+        let joined = joined_seats(state, room, uid);
+        if joined > MAX_OWN_SEATS {
+            tracing::warn!(
+                "SFU join re-auth: user {} joined sfu channel {} on {} connections, past the {} allowed; removing the newest",
+                uid,
+                cid,
+                joined,
+                MAX_OWN_SEATS
+            );
+            let gone = remove_identities(state, cfg, room, &[identity.to_string()]).await;
+            if gone.removed == 0 {
+                owe(state, &[(room.to_string(), identity.to_string())], Recheck::JoinCheck);
+            }
+            return;
+        }
         if let ChannelPermAccess::Allowed { perms, .. } = access {
             match regrant_if_stale(state, cfg, room, identity, perms, GrantAt::Join).await {
                 Regrant::Unchanged => {}
@@ -2887,6 +2921,14 @@ async fn reauth_join(state: &AppState, cfg: &SfuConfig, room: &str, identity: &s
     };
     tracing::warn!("SFU join re-auth: evicting user {} from sfu channel {} ({})", uid, cid, reason);
     evict_with(state, cfg, cid, uid, Recheck::JoinCheck).await;
+}
+
+/// [`reauth_join`] as the `participant_joined` webhook runs it, under the
+/// stand-in LiveKit's config.
+#[cfg(test)]
+pub(crate) async fn reauth_join_for_test(state: &AppState, room: &str, identity: &str, cid: i64, uid: i64) {
+    let cfg = sfu_config().expect("the stand-in config");
+    reauth_join(state, &cfg, room, identity, cid, uid).await;
 }
 
 /// Apply one authenticated LiveKit webhook event to `sfu_rooms`. Every arm
@@ -3104,9 +3146,10 @@ pub async fn get_sfu_token(
         // with the desktop still in the call, and one device alone was
         // refused after two failed tries. A device's own earlier identities,
         // told apart by their device tag, are bounded per device instead
-        // (MAX_SEATS_PER_DEVICE): at most MAX_OWN_CONNS x MAX_SEATS_PER_DEVICE
-        // seats per user, minted or joined.
-        if seats.other_devices >= MAX_OWN_CONNS {
+        // (MAX_SEATS_PER_DEVICE), and all of a user's by MAX_OWN_SEATS.
+        // Full with no seat of this device's among them: the other devices
+        // hold them all, so it is a device too many as well.
+        if seats.other_devices >= MAX_OWN_CONNS || (seats.total >= MAX_OWN_SEATS && seats.this_device == 0) {
             tracing::info!(
                 user = claims.sub,
                 room,
@@ -3120,7 +3163,7 @@ pub async fn get_sfu_token(
             )
                 .into_response();
         }
-        if seats.this_device >= MAX_SEATS_PER_DEVICE {
+        if seats.this_device >= MAX_SEATS_PER_DEVICE || seats.total >= MAX_OWN_SEATS {
             tracing::info!(
                 user = claims.sub,
                 room,

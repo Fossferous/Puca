@@ -251,6 +251,7 @@ describe('the room\'s moments, in puca.log', () => {
             expect(line, name).toBe(`[sfu-e2ee] user 1's media failed to decrypt: ${CRYPTOR_REASONS[CryptorErrorReason[name as keyof typeof CryptorErrorReason]]} (frame)`);
         }
         expect(identityFree('u12#Zz-9_q and u3#a')).toBe('u12 and u3');
+        expect(identityFree('u12#0a0b0c0d.1f2e3d4c5b6a7980 left. u3#a.')).toBe('u12 left. u3.');
         expect(encryptionErrorLine(new Error('boom'), null)).toBe('[sfu-e2ee] media failed to decrypt: unknown (boom)');
         expect(encryptionErrorLine(new Error('undefined: no reason'), null), 'a name LiveKit did not give').toBe('[sfu-e2ee] media failed to decrypt: unknown (undefined: no reason)');
     });
