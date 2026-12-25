@@ -315,7 +315,6 @@ const harness = {
         return Math.round(sum / (d.length / 4));
     },
 
-    /** Inbound RTP so far: decoded video frames, bytes, and the video codec in use. */
     /** What the receivers toward a peer were handed, by kind: audio packets
      *  from the network (one Opus frame each: what its frame transforms see,
      *  if none passes them by), and video frames the DECODER got (Chromium
@@ -335,6 +334,7 @@ const harness = {
         return out;
     },
 
+    /** Inbound RTP so far: decoded video frames, bytes, and the video codec in use. */
     async inbound(id: number) {
         const pc = peer(id).connection;
         const stats = await pc.getStats();

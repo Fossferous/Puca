@@ -811,6 +811,10 @@ await run('bypass-caught', async () => {
                     kind,
                     got: after.got[kind] - before.got[kind],
                     decoded: kind === 'video' ? after.got.videoDecoded - before.got.videoDecoded : null,
+                    // Since the call began, not only in the window: a few
+                    // frames passed by before a transform was attached count.
+                    everGot: after.got[kind],
+                    everDecoded: kind === 'video' ? after.got.videoDecoded : null,
                     ...delta(tally(after.counts, 'open', kind), tally(before.counts, 'open', kind)),
                 }));
             })() : null;
@@ -819,7 +823,7 @@ await run('bypass-caught', async () => {
             // reached the decoder - a frame passing the transform by would.
             const noBypass = through?.every((k) => k.kind === 'audio'
                 ? k.got >= 50 && k.seen >= k.got * 0.95 && k.dropped === k.seen
-                : k.seen >= 10 && k.dropped === k.seen && k.got === 0 && k.decoded === 0);
+                : k.seen >= 10 && k.dropped === k.seen && k.everGot === 0 && k.everDecoded === 0);
             if (!early && noBypass) {
                 sk(tag, `${cr.name} no longer passes the offerer's frames by its transform (${through.map((k) => `${k.kind}: handed ${k.got}, the worker saw ${k.seen} and dropped ${k.dropped}`).join('; ')}): no bypass to audit`);
                 const kept = !p.logs[1].some((l) => /could not be confirmed|(never went|mostly did not go|partly did not go) through its transform/.test(l));
