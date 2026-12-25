@@ -315,6 +315,25 @@ const harness = {
         return Math.round(sum / (d.length / 4));
     },
 
+    /** What the receivers toward a peer were handed, by kind: audio packets
+     *  from the network (one Opus frame each: what its frame transforms see,
+     *  if none passes them by), and video frames the DECODER got (Chromium
+     *  counts framesReceived after the transform, so a frame the worker drops
+     *  never reaches it, and one that passed the transform by does). */
+    async received(id: number) {
+        const out = { audio: 0, video: 0, videoDecoded: 0 };
+        (await peer(id).connection.getStats()).forEach((r: StatsRow) => {
+            if (r.type !== 'inbound-rtp') return;
+            const kind = (r.kind ?? r.mediaType) as string;
+            if (kind === 'audio') out.audio += (r.packetsReceived as number) ?? 0;
+            if (kind === 'video') {
+                out.video += (r.framesReceived as number) ?? 0;
+                out.videoDecoded += (r.framesDecoded as number) ?? 0;
+            }
+        });
+        return out;
+    },
+
     /** Inbound RTP so far: decoded video frames, bytes, and the video codec in use. */
     async inbound(id: number) {
         const pc = peer(id).connection;
