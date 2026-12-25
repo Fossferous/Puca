@@ -4,6 +4,21 @@ User-facing changes per release, newest first. The desktop updater shows the
 one-line summary; this file is the full story. Versions follow
 `frontend/src-tauri/tauri.conf.json`.
 
+## 0.9.877 — 2026-12-25
+
+SFU calls count devices, not connections: a phone that drops and joins again is no longer refused as a device too many
+### Fixed
+
+- **Joining an SFU channel's call again no longer says it is "already open on your maximum number of devices".**
+  An account may be in an SFU channel's call on two devices at once, but Púca counted each
+  connection to the call rather than each device, and a device makes a new connection every time
+  it joins. So a phone that dropped out and joined again while the desktop was still in the call
+  was refused as if it were a third device, until the server noticed the old connection had gone,
+  and a single device was refused after two tries that did not connect. It now counts devices, and a device's own
+  earlier connection no longer counts against it, also after a server restart. A third device is
+  still refused, and one account can hold no more than three places in a call however it asks.
+  This is a server change: no app update is needed.
+
 ## 0.9.876 — 2026-12-04
 
 Púca Notes in the desktop app can ask a model on your own PC about the notes you pick
