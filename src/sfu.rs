@@ -96,7 +96,13 @@ const RESERVATION_TTL: Duration = Duration::from_secs(60);
 /// nothing — while bounding how long a just-revoked member can still join.
 const TOKEN_TTL_SECS: u64 = 20 * 60;
 
-/// Max concurrent SFU connections one user may hold in a room (desktop + phone).
+/// The most of its own seats one DEVICE (session) may hold in a room, joined
+/// or only minted: a connection LiveKit has not yet seen go, and two tries
+/// that have not connected. Past it, it is told its last connection is still
+/// closing; reservations go after [`RESERVATION_TTL`].
+pub(crate) const MAX_SEATS_PER_DEVICE: usize = 3;
+
+/// Max devices one user may be in a room's call on at once (desktop + phone).
 /// A hard cap so a single member can't mint unbounded reservations and exhaust
 /// the node-global egress budget.
 const MAX_OWN_CONNS: usize = 2;
@@ -2247,7 +2253,10 @@ async fn evict_with(state: &AppState, cfg: &SfuConfig, channel_id: i64, user_id:
 pub async fn evict_session_identities(state: &Arc<AppState>, channel_id: i64, user_id: i64, sids: &[String]) -> Evicted {
     let Some(cfg) = sfu_config() else { return Evicted::default() };
     let room = room_name_for_channel(channel_id);
-    let identities = session_identities(state, &room, user_id, sids);
+    let mut identities = session_identities(state, &room, user_id, sids);
+    identities.extend(tagged_identities(state, &cfg, &room, user_id, sids));
+    identities.sort();
+    identities.dedup();
     if identities.is_empty() {
         return Evicted::default();
     }
@@ -2270,44 +2279,69 @@ pub(crate) fn record_mint(state: &AppState, room: &str, user_id: i64, sid: &str,
     mints.drain(..excess);
 }
 
+/// The device tag a session's LiveKit identities carry: `u<id>#<nonce>.<tag>`.
+///
+/// The cap in [`get_sfu_token`] counts DEVICES, and a device mints a new
+/// identity on every join, so each identity must say which session minted it.
+/// [`AppState::sfu_minted`] alone could not: it lives in memory (a restart,
+/// every release, forgets it while LiveKit keeps the call), drops the oldest
+/// past [`MAX_MINTS_PER_SESSION_ROOM`] whether or not it is still connected,
+/// and forgets after a day. The tag travels in the identity itself. It is an
+/// HMAC under the LiveKit secret, so the people in the call, who see each
+/// other's identities, learn nothing of the session id; the room is in it, so
+/// one session's tags in two rooms do not match. An empty sid (a legacy
+/// token) has none.
+fn device_tag(secret: &str, room: &str, user_id: i64, sid: &str) -> Option<String> {
+    use hmac::{Hmac, Mac};
+    if sid.is_empty() {
+        return None;
+    }
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes()).ok()?;
+    mac.update(b"puca-sfu-device\0");
+    mac.update(room.as_bytes());
+    mac.update(b"\0");
+    mac.update(user_id.to_string().as_bytes());
+    mac.update(b"\0");
+    mac.update(sid.as_bytes());
+    Some(hex::encode(&mac.finalize().into_bytes()[..8]))
+}
+
+/// The device tag of an identity [`device_tag`] went into, or none (an
+/// identity minted before tags, or by a legacy token).
+fn tag_of(identity: &str) -> Option<&str> {
+    let (_, rest) = identity.split_once('#')?;
+    let (_, tag) = rest.split_once('.')?;
+    (!tag.is_empty()).then_some(tag)
+}
+
 /// One user's seats in a room, as [`get_sfu_token`] admits by them.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct OwnSeats {
     /// Every identity of the user's, joined or only minted.
     total: usize,
-    /// Of those, the ones minted by the asking session: its own earlier
-    /// connections, which the new one replaces.
+    /// Of those, the asking device's own, joined or only minted: its
+    /// earlier connections and tries, which the new one replaces.
     this_device: usize,
-    /// Other devices holding a seat: distinct minting sessions, and each
-    /// identity no session is recorded for (a legacy token, or one the
-    /// resync found after a restart) counted as a device of its own.
+    /// Other devices holding a seat: distinct device tags, and each identity
+    /// with no tag counted as a device of its own.
     other_devices: usize,
 }
 
-/// Count `user_id`'s seats in `room` by device. `sid` is the asking session;
-/// an empty one (a legacy token) is no device, so every seat is another's.
-fn own_seats(state: &AppState, room: &str, u: &SfuRoomUsage, user_id: i64, sid: &str) -> OwnSeats {
+/// Count `user_id`'s seats in a room by device. `mine` is the asking
+/// session's [`device_tag`]; none (a legacy token) makes every seat another's.
+fn own_seats(u: &SfuRoomUsage, user_id: i64, mine: Option<&str>) -> OwnSeats {
     let prefix = format!("u{user_id}#");
-    let mut minted_by: HashMap<String, String> = HashMap::new();
-    for e in state.sfu_minted.iter() {
-        let (uid, s, r) = e.key();
-        if *uid == user_id && r == room {
-            for m in e.value() {
-                minted_by.insert(m.identity.clone(), s.clone());
-            }
-        }
-    }
     let mut seats = OwnSeats::default();
-    let mut devices: HashSet<String> = HashSet::new();
+    let mut devices: HashSet<&str> = HashSet::new();
     for id in u.participants.keys().chain(u.reservations.keys()).filter(|i| i.starts_with(&prefix)) {
         seats.total += 1;
-        match minted_by.get(id) {
-            Some(s) if !sid.is_empty() && s == sid => seats.this_device += 1,
-            Some(s) => {
-                devices.insert(format!("sid:{s}"));
+        match tag_of(id) {
+            Some(t) if Some(t) == mine => seats.this_device += 1,
+            Some(t) => {
+                devices.insert(t);
             }
             None => {
-                devices.insert(format!("id:{id}"));
+                devices.insert(id.as_str());
             }
         }
     }
@@ -2315,24 +2349,24 @@ fn own_seats(state: &AppState, room: &str, u: &SfuRoomUsage, user_id: i64, sid: 
     seats
 }
 
-/// Forget the reservations `sid` of `user_id` holds in `room`: tokens that
-/// session minted and never joined with. Called when it asks for another, so
-/// a retry after a failed connect does not count its own dead try against it.
-/// A token dropped here that does join after all is a participant from its
-/// `participant_joined` on, as any join is.
-fn drop_own_reservations(state: &AppState, room: &str, user_id: i64, sid: &str) {
-    if sid.is_empty() {
-        return;
+/// The identities of `user_id` in `room` that carry the device tag of one of
+/// `sids`: what [`evict_session_identities`] cuts besides what
+/// [`AppState::sfu_minted`] remembers (it may have forgotten them, see
+/// [`device_tag`]).
+fn tagged_identities(state: &AppState, cfg: &SfuConfig, room: &str, user_id: i64, sids: &[String]) -> Vec<String> {
+    let tags: Vec<String> = sids.iter().filter_map(|sid| device_tag(&cfg.api_secret, room, user_id, sid)).collect();
+    if tags.is_empty() {
+        return Vec::new();
     }
-    let mine: Vec<String> = match state.sfu_minted.get(&(user_id, sid.to_string(), room.to_string())) {
-        Some(mints) => mints.iter().map(|m| m.identity.clone()).collect(),
-        None => return,
-    };
-    if let Some(mut u) = state.sfu_rooms.get_mut(room) {
-        for id in &mine {
-            u.reservations.remove(id);
-        }
-    }
+    let prefix = format!("u{user_id}#");
+    state.sfu_rooms.get(room).map_or_else(Vec::new, |u| {
+        u.participants
+            .keys()
+            .chain(u.reservations.keys())
+            .filter(|i| i.starts_with(&prefix) && tag_of(i).is_some_and(|t| tags.iter().any(|m| m == t)))
+            .cloned()
+            .collect()
+    })
 }
 
 /// The identities [`evict_session_identities`] would cut: minted in `room`,
@@ -3049,21 +3083,15 @@ pub async fn get_sfu_token(
 
     let room = room_name_for_channel(channel_id);
     prune(&state);
+    let mine = device_tag(&cfg.api_secret, &room, claims.sub, &claims.sid);
 
     // Capacity gates. Both checks read before the reservation is inserted; the
     // small race between concurrent mints is acceptable for human-scale rooms —
     // the budget already carries bufferbloat headroom.
     {
-        // This device's own tokens that never joined are abandoned: it is
-        // asking again (a failed LiveKit connect, a retry), and one device
-        // holds one LiveKit connection at a time.
-        drop_own_reservations(&state, &room, claims.sub, &claims.sid);
         let usage = state.sfu_rooms.get(&room);
         let occupancy = usage.as_ref().map_or(0, |u| u.participants.len() + u.reservations.len());
-        let seats = usage
-            .as_ref()
-            .map(|u| own_seats(state.as_ref(), &room, u, claims.sub, &claims.sid))
-            .unwrap_or_default();
+        let seats = usage.as_ref().map(|u| own_seats(u, claims.sub, mine.as_deref())).unwrap_or_default();
         let own_conns = seats.total;
         // Hard per-user cap, by DEVICE (desktop + phone). Without one, any
         // member holding one connection skipped the room cap for unlimited
@@ -3074,8 +3102,10 @@ pub async fn get_sfu_token(
         // and joined again while LiveKit still listed its dead session (or
         // whose first try never connected) was refused as a third device
         // with the desktop still in the call, and one device alone was
-        // refused after two failed tries. A device's own earlier identities
-        // are bounded per device instead (MAX_MINTS_PER_SESSION_ROOM).
+        // refused after two failed tries. A device's own earlier identities,
+        // told apart by their device tag, are bounded per device instead
+        // (MAX_SEATS_PER_DEVICE): at most MAX_OWN_CONNS x MAX_SEATS_PER_DEVICE
+        // seats per user, minted or joined.
         if seats.other_devices >= MAX_OWN_CONNS {
             tracing::info!(
                 user = claims.sub,
@@ -3090,7 +3120,7 @@ pub async fn get_sfu_token(
             )
                 .into_response();
         }
-        if seats.this_device >= MAX_MINTS_PER_SESSION_ROOM {
+        if seats.this_device >= MAX_SEATS_PER_DEVICE {
             tracing::info!(
                 user = claims.sub,
                 room,
@@ -3142,7 +3172,10 @@ pub async fn get_sfu_token(
 
     // Per-connection identity (see SfuTokenResponse::identity).
     let nonce: u32 = rand::random();
-    let identity = format!("u{}#{:08x}", claims.sub, nonce);
+    let identity = match &mine {
+        Some(tag) => format!("u{}#{:08x}.{tag}", claims.sub, nonce),
+        None => format!("u{}#{:08x}", claims.sub, nonce),
+    };
 
     let token = match mint_join_token(&cfg, &room, &identity, &claims.username, perms) {
         Ok(t) => t,
@@ -6087,5 +6120,46 @@ mod no_receive_grant_tests {
         assert_ne!(target, held, "the sweep must see a change to apply");
         let back = Grant::target(Some(target), share);
         assert_eq!(back, held, "NO_RECEIVE lifted: subscribe back on");
+    }
+}
+
+#[cfg(test)]
+mod device_tag_tests {
+    use super::*;
+
+    #[test]
+    fn a_device_tag_names_one_session_in_one_room_and_says_nothing_of_it() {
+        let t = |room: &str, uid: i64, sid: &str| device_tag("secret", room, uid, sid);
+        let pc = t("sfu_7", 5, "sid-pc").expect("a session has a tag");
+        assert_eq!(t("sfu_7", 5, "sid-pc").as_deref(), Some(pc.as_str()), "the same every time");
+        assert_ne!(t("sfu_7", 5, "sid-phone").as_deref(), Some(pc.as_str()), "another session's differs");
+        assert_ne!(t("sfu_8", 5, "sid-pc").as_deref(), Some(pc.as_str()), "and the same session's in another room");
+        assert_ne!(t("sfu_7", 6, "sid-pc").as_deref(), Some(pc.as_str()), "and another user's");
+        assert_ne!(device_tag("other", "sfu_7", 5, "sid-pc").as_deref(), Some(pc.as_str()), "keyed by the secret");
+        assert!(!pc.contains("sid"), "the session id is not in it");
+        assert_eq!(t("sfu_7", 5, ""), None, "a legacy token has none");
+
+        let id = format!("u5#0a0b0c0d.{pc}");
+        assert_eq!(tag_of(&id), Some(pc.as_str()));
+        assert_eq!(user_id_from_identity(&id), Some(5), "the user is still read off the front");
+        assert_eq!(tag_of("u5#0a0b0c0d"), None, "an identity from before tags");
+        assert_eq!(tag_of("u5#0a0b0c0d."), None);
+    }
+
+    #[test]
+    fn own_seats_counts_other_devices_by_tag_and_untagged_ones_each() {
+        let pc = device_tag("s", "sfu_7", 5, "sid-pc").unwrap();
+        let phone = device_tag("s", "sfu_7", 5, "sid-phone").unwrap();
+        let mut u = SfuRoomUsage::default();
+        let now = Instant::now();
+        u.participants.insert(format!("u5#00000001.{pc}"), now);
+        u.participants.insert(format!("u5#00000002.{phone}"), now);
+        u.reservations.insert(format!("u5#00000003.{phone}"), now);
+        u.participants.insert("u5#00000004".into(), now);
+        u.participants.insert(format!("u6#00000005.{pc}"), now);
+        let seats = own_seats(&u, 5, Some(&phone));
+        assert_eq!(seats, OwnSeats { total: 4, this_device: 2, other_devices: 2 }, "{seats:?}");
+        let legacy = own_seats(&u, 5, None);
+        assert_eq!(legacy, OwnSeats { total: 4, this_device: 0, other_devices: 3 }, "{legacy:?}");
     }
 }
