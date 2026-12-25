@@ -798,12 +798,32 @@ await run('bypass-caught', async () => {
             // PREMISE of the early-wraps-OFF half: this engine passes the
             // offerer's frames by its transform. Edge 159 (2026-12) no longer
             // does: the worker sees every frame and drops the plaintext, so
-            // there is no bypass for the audit to catch. Read from the
-            // worker's own counts; with no bypass, the audit's checks say
-            // SKIP (nothing heard is still required, above).
-            const through = !early ? await moved(p.pages[1], 2, 'open', 'audio') : null;
-            if (!early && through.seen > 20 && through.dropped === through.seen) {
-                sk(tag, `${cr.name} no longer passes the offerer's frames by its transform (the worker saw ${through.seen} and dropped them all): no bypass to audit`);
+            // there is no bypass for the audit to catch. Read over one window
+            // for BOTH kinds: what the receivers were handed (getStats) against
+            // what the worker saw and dropped. Only when it saw them all, and
+            // dropped all it saw, do the audit's checks say SKIP (nothing heard
+            // is still required, above); any frame passing by runs them.
+            const through = !early ? await (async () => {
+                const before = { counts: await countsOf(p.pages[1], 2), got: await p.pages[1].evaluate(() => window.harness.received(2)) };
+                await sleep(3000);
+                const after = { counts: await countsOf(p.pages[1], 2), got: await p.pages[1].evaluate(() => window.harness.received(2)) };
+                return ['audio', 'video'].map((kind) => ({
+                    kind,
+                    got: after.got[kind] - before.got[kind],
+                    decoded: kind === 'video' ? after.got.videoDecoded - before.got.videoDecoded : null,
+                    ...delta(tally(after.counts, 'open', kind), tally(before.counts, 'open', kind)),
+                }));
+            })() : null;
+            // Audio: every packet handed in was seen (and dropped) by the
+            // worker. Video: the worker saw and dropped frames, and none
+            // reached the decoder - a frame passing the transform by would.
+            const noBypass = through?.every((k) => k.kind === 'audio'
+                ? k.got >= 50 && k.seen >= k.got * 0.95 && k.dropped === k.seen
+                : k.seen >= 10 && k.dropped === k.seen && k.got === 0 && k.decoded === 0);
+            if (!early && noBypass) {
+                sk(tag, `${cr.name} no longer passes the offerer's frames by its transform (${through.map((k) => `${k.kind}: handed ${k.got}, the worker saw ${k.seen} and dropped ${k.dropped}`).join('; ')}): no bypass to audit`);
+                const kept = !p.logs[1].some((l) => /could not be confirmed|(never went|mostly did not go|partly did not go) through its transform/.test(l));
+                ck(kept && await p.pages[1].evaluate(() => window.harness.api()) === 'script-transform', `${tag} and the path is kept: no false alarm`, p.logs[1].filter((l) => /media-e2ee/.test(l)).slice(-2).join(' / '));
                 const still = await hears(p.pages[1], 2);
                 ck(ABSENT(still), `${tag} SECURITY: still nothing is heard`, fmt(still));
             } else if (!early) {
