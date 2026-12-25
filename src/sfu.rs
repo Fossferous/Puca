@@ -110,6 +110,14 @@ pub(crate) const MAX_SEATS_PER_DEVICE: usize = 2;
 /// too ([`reauth_join`]): tokens collected earlier do not get past it.
 pub(crate) const MAX_OWN_SEATS: usize = 3;
 
+/// The most tokens one DEVICE may be given for a room per
+/// [`RESERVATION_TTL`]. Its unused tokens are replaced by its next (see
+/// [`drop_own_reservations`]) but stay valid for [`TOKEN_TTL_SECS`], so
+/// without this one device could collect them at the API's rate and join
+/// with them all at once, holding every one until the join-time cap took it
+/// out again. A device rejoining after a drop asks once or twice.
+pub(crate) const MAX_MINTS_PER_DEVICE_PER_WINDOW: usize = 3;
+
 /// Max devices one user may be in a room's call on at once (desktop + phone).
 /// A hard cap so a single member can't mint unbounded reservations and exhaust
 /// the node-global egress budget.
@@ -2324,10 +2332,16 @@ fn drop_own_reservations(state: &AppState, room: &str, user_id: i64, mine: Optio
     }
 }
 
-/// How many connections of `user_id` LiveKit has joined to `room`.
-fn joined_seats(state: &AppState, room: &str, user_id: i64) -> usize {
+/// Where `identity` stands among `user_id`'s joined connections to `room`,
+/// by when each was recorded joining (0 = the earliest), or none when it is
+/// not listed.
+fn join_rank(state: &AppState, room: &str, user_id: i64, identity: &str) -> Option<usize> {
     let prefix = format!("u{user_id}#");
-    state.sfu_rooms.get(room).map_or(0, |u| u.participants.keys().filter(|i| i.starts_with(&prefix)).count())
+    let u = state.sfu_rooms.get(room)?;
+    let mut joined: Vec<(Instant, &String)> =
+        u.participants.iter().filter(|(i, _)| i.starts_with(&prefix)).map(|(i, at)| (*at, i)).collect();
+    joined.sort();
+    joined.iter().position(|(_, i)| i.as_str() == identity)
 }
 
 /// The device tag of an identity [`device_tag`] went into, or none (an
@@ -2880,29 +2894,36 @@ async fn resolve_serialized(
 /// lock ([`resolve_serialized`]), so a sweep for a later change cannot apply
 /// its newer grant in between and then be overwritten by this older answer.
 async fn reauth_join(state: &AppState, cfg: &SfuConfig, room: &str, identity: &str, cid: i64, uid: i64) {
-    let (access, _serial) = resolve_serialized(state, cid, uid).await;
-    if sfu_entitled(&access) {
-        // The mint-time cap again, for joined seats: a join token is valid
-        // for TOKEN_TTL_SECS and its reservation only for RESERVATION_TTL,
-        // so tokens minted a minute apart could all join at once. A join
-        // past MAX_OWN_SEATS is taken out again.
-        let joined = joined_seats(state, room, uid);
-        if joined > MAX_OWN_SEATS {
+    // The mint-time cap again, for joined seats, first and with no lock: a
+    // join token is valid for TOKEN_TTL_SECS and its reservation only for
+    // RESERVATION_TTL, so tokens minted a minute apart could all join. The
+    // joins past the first MAX_OWN_SEATS, by when LiveKit reported them, are
+    // taken out again, each by its own webhook's task, so a burst goes at
+    // once and no earlier seat is ever the one removed.
+    let rank = join_rank(state, room, uid, identity);
+    if rank.is_some_and(|r| r >= MAX_OWN_SEATS) {
+        tracing::warn!(
+            "SFU join re-auth: user {} joined sfu channel {} past the {} connections allowed; removing this join",
+            uid,
+            cid,
+            MAX_OWN_SEATS
+        );
+        let gone = remove_identities(state, cfg, room, &[identity.to_string()]).await;
+        if gone.removed == 0 {
+            // A Cut, not a JoinCheck: the resync answers a JoinCheck with
+            // the permission check alone, which this member passes.
+            let retried = owe(state, &[(room.to_string(), identity.to_string())], Recheck::Cut);
             tracing::warn!(
-                "SFU join re-auth: user {} joined sfu channel {} on {} connections, past the {} allowed; removing this join",
+                "SFU join re-auth: LiveKit did not confirm removing user {}'s join past the seat cap in sfu channel {}; {}",
                 uid,
                 cid,
-                joined,
-                MAX_OWN_SEATS
+                if retried { "the resync will remove it again" } else { "nothing will retry it (no resync)" }
             );
-            let gone = remove_identities(state, cfg, room, &[identity.to_string()]).await;
-            if gone.removed == 0 {
-                // A Cut, not a JoinCheck: the resync answers a JoinCheck with
-                // the permission check alone, which this member passes.
-                owe(state, &[(room.to_string(), identity.to_string())], Recheck::Cut);
-            }
-            return;
         }
+        return;
+    }
+    let (access, _serial) = resolve_serialized(state, cid, uid).await;
+    if sfu_entitled(&access) {
         if let ChannelPermAccess::Allowed { perms, .. } = access {
             match regrant_if_stale(state, cfg, room, identity, perms, GrantAt::Join).await {
                 Regrant::Unchanged => {}
@@ -3146,6 +3167,13 @@ pub async fn get_sfu_token(
         // one: it is asking again because they did not connect. They stay
         // valid, but a join past MAX_OWN_SEATS is taken out again
         // (reauth_join), so the bound holds without them.
+        let recent_mints = state.sfu_minted.get(&(claims.sub, claims.sid.clone(), room.clone())).map_or(0, |m| {
+            m.iter().filter(|m| m.at.elapsed() < RESERVATION_TTL).count()
+        });
+        if mine.is_some() && recent_mints >= MAX_MINTS_PER_DEVICE_PER_WINDOW {
+            tracing::info!(user = claims.sub, room, recent_mints, "SFU mint refused: this device was given its most tokens for the call this minute");
+            return (StatusCode::CONFLICT, "This device's last connection to the call is still closing. Try again in a moment.").into_response();
+        }
         drop_own_reservations(&state, &room, claims.sub, mine.as_deref());
         let usage = state.sfu_rooms.get(&room);
         let occupancy = usage.as_ref().map_or(0, |u| u.participants.len() + u.reservations.len());

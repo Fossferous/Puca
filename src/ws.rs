@@ -9824,7 +9824,13 @@ mod own_voice_tests {
                 u
             });
             out.push(("the phone joining again after a restart", mint("sid-phone").await));
-            // CONTROL: a third device is still refused, with the old words.
+            // CONTROL: a third device is still refused, with the old words,
+            // by the device count alone (the PC and the phone joined, nothing
+            // reserved: two seats of three).
+            state.sfu_rooms.alter(&lk_room, |_, mut u| {
+                u.reservations.clear();
+                u
+            });
             let third = mint("sid-laptop").await;
             // 3. One device alone, its dead session still listed, and three
             // tries that never connected: each replaces the last (the field
@@ -9842,10 +9848,20 @@ mod own_voice_tests {
                 u.participants.insert(dead.clone(), std::time::Instant::now());
                 u
             });
-            for n in 0..3 {
-                out.push((["one device, try 1", "one device, try 2", "one device, try 3"][n], mint("sid-solo").await));
-            }
+            out.push(("one device, try 1", mint("sid-solo").await));
+            out.push(("one device, try 2", mint("sid-solo").await));
             let solo_reserved = reserved("sid-solo");
+            // ...a third try inside the same minute is held off: one device
+            // is given at most MAX_MINTS_PER_DEVICE_PER_WINDOW tokens a
+            // minute (they stay valid, so they could all join at once), and
+            // a minute on it is given one again.
+            let solo_burst = mint("sid-solo").await;
+            if let Some(mut m) = state.sfu_minted.get_mut(&(a as i64, "sid-solo".to_string(), lk_room.clone())) {
+                for m in m.iter_mut() {
+                    m.at = std::time::Instant::now() - std::time::Duration::from_secs(61);
+                }
+            }
+            out.push(("one device, a minute on", mint("sid-solo").await));
             // 4. The bound per device: four of its connections LiveKit still
             // lists, and it is refused (not as a device too many).
             state.sfu_rooms.clear();
@@ -9865,9 +9881,9 @@ mod own_voice_tests {
             let (s1, _, _) = mint("").await;
             let (s2, _, _) = mint("").await;
             let legacy = mint("").await;
-            (out, (phone_second, phone_reserved), third, solo_reserved, flood, (s1, s2), legacy)
+            (out, (phone_second, phone_reserved), third, (solo_reserved, solo_burst), flood, (s1, s2), legacy)
         };
-        let (out, (phone_second, phone_reserved), third, solo_reserved, flood, legacy_first, legacy) =
+        let (out, (phone_second, phone_reserved), third, (solo_reserved, solo_burst), flood, legacy_first, legacy) =
             crate::sfu::TEST_LIVEKIT.scope(base, run).await;
         cleanup(&pool, &[a, b], &server).await;
 
@@ -9878,6 +9894,8 @@ mod own_voice_tests {
         assert_eq!(phone_second.0, axum::http::StatusCode::OK, "the phone's second try replaces its first: {}", phone_second.2);
         assert_eq!(phone_reserved, 1, "the phone holds one unused token, its latest");
         assert_eq!(solo_reserved, 1, "one device holds one unused token, its latest");
+        assert_eq!(solo_burst.0, axum::http::StatusCode::CONFLICT, "a fourth token in a minute is refused");
+        assert!(solo_burst.2.contains("still closing"), "as this device's, not a device too many: {}", solo_burst.2);
         assert_eq!(third.0, axum::http::StatusCode::CONFLICT, "CONTROL: a third device is refused");
         assert!(third.2.contains("maximum number of devices"), "with the device words: {}", third.2);
         let (under_bound, flood) = flood;
@@ -9913,14 +9931,15 @@ mod own_voice_tests {
         };
         let ids: Vec<String> = (1..=crate::sfu::MAX_OWN_SEATS + 1).map(|n| format!("u{a}#0000000{n}")).collect();
         let run = async {
-            for id in &ids[..crate::sfu::MAX_OWN_SEATS] {
+            // All four are listed before any check runs (a burst): the
+            // third's check, run first, must keep it all the same.
+            for id in &ids {
                 join(id);
             }
             let last_allowed = ids[crate::sfu::MAX_OWN_SEATS - 1].clone();
             crate::sfu::reauth_join_for_test(&state, &lk_room, &last_allowed, sfu as i64, a as i64).await;
-            let kept = state.sfu_rooms.get(&lk_room).map_or(0, |u| u.participants.len());
+            let kept = state.sfu_rooms.get(&lk_room).map_or(0, |u| usize::from(u.participants.contains_key(&last_allowed)) * crate::sfu::MAX_OWN_SEATS);
             let over = ids[crate::sfu::MAX_OWN_SEATS].clone();
-            join(&over);
             crate::sfu::reauth_join_for_test(&state, &lk_room, &over, sfu as i64, a as i64).await;
             let after = state.sfu_rooms.get(&lk_room).map(|u| u.participants.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
             (kept, over, after)
@@ -9931,7 +9950,7 @@ mod own_voice_tests {
 
         // The stand-in checks each request's path in order: the join at the
         // cap is only re-granted, the one past it removed.
-        assert_eq!(kept, crate::sfu::MAX_OWN_SEATS, "CONTROL: a join at the cap is kept");
+        assert_eq!(kept, crate::sfu::MAX_OWN_SEATS, "an earlier join is kept, though the user is over the cap when its check runs");
         assert_eq!(seen.len(), 2, "a re-grant, then one removal");
         assert!(seen[1].body.contains(&over), "of the newest: {}", seen[1].body);
         assert!(!seen[1].body.contains(&ids[0]), "never an earlier seat: {}", seen[1].body);
