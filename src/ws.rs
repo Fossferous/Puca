@@ -9740,6 +9740,128 @@ mod own_voice_tests {
         assert!(seen[0].body.contains(&pc_identity), "the PC's: {}", seen[0].body);
         assert!(!seen[0].body.contains(&phone_identity), "never the phone's");
     }
+
+    /// "This call is already open on your maximum number of devices" for a
+    /// user with two devices or one (field report, 2026-12-22). The cap
+    /// counted LiveKit IDENTITIES, and a device mints a new one on every
+    /// join: its dead session from before a drop (still listed until LiveKit
+    /// times it out) and its own tries that never connected (held 60 s) each
+    /// counted as a device. It now counts devices; a device's own earlier
+    /// identities do not count against it, its unused tokens are dropped when
+    /// it asks again, and they are bounded per device instead.
+    #[tokio::test]
+    async fn the_sfu_device_cap_counts_devices_not_a_devices_own_reconnects() {
+        use crate::sfu::resync_tests::{livekit_stand_in, no_env_proxy};
+        use axum::response::IntoResponse;
+        let Some(pool) = crate::migrator::test_pool(2).await else { return };
+        no_env_proxy();
+        let (a, b, server, _voice, sfu, _text) = fixture(&pool).await;
+        let state = AppState::new(pool.clone(), "test-secret".into(), None, Arc::new(crate::wake::NullWake));
+        let lk_room = crate::sfu::room_name_for_channel(sfu as i64);
+        let claims = |sid: &str| -> crate::auth::Claims {
+            serde_json::from_value(serde_json::json!({
+                "sub": a, "username": "a", "exp": chrono::Utc::now().timestamp() + 3600, "sid": sid,
+            }))
+            .expect("claims")
+        };
+        let mint = |sid: &'static str| {
+            let state = state.clone();
+            let c = claims(sid);
+            async move {
+                let resp = crate::sfu::get_sfu_token(
+                    axum::extract::State(state),
+                    axum::extract::Path(sfu as i64),
+                    axum::Extension(c),
+                )
+                .await
+                .into_response();
+                let status = resp.status();
+                let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+                let text = String::from_utf8_lossy(&body).to_string();
+                let identity = serde_json::from_slice::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v["identity"].as_str().map(str::to_string));
+                (status, identity, text)
+            }
+        };
+        // LiveKit says this identity joined (what participant_joined records).
+        let joined = |id: &str| {
+            let mut u = state.sfu_rooms.entry(lk_room.clone()).or_default();
+            u.reservations.remove(id);
+            u.participants.insert(id.to_string(), std::time::Instant::now());
+        };
+        let reserved = |sid: &str| -> usize {
+            let mine: Vec<String> = state
+                .sfu_minted
+                .get(&(a as i64, sid.to_string(), lk_room.clone()))
+                .map(|m| m.iter().map(|m| m.identity.clone()).collect())
+                .unwrap_or_default();
+            state.sfu_rooms.get(&lk_room).map_or(0, |u| mine.iter().filter(|i| u.reservations.contains_key(*i)).count())
+        };
+        let (base, _srv) = livekit_stand_in(vec![], None).await;
+        let run = async {
+            let mut out = Vec::new();
+            // 1. The PC and the phone in the call; the phone drops, and joins
+            // again while LiveKit still lists its dead session.
+            let (s, pc, _) = mint("sid-pc").await;
+            assert_eq!(s, 200, "fixture: the PC mints");
+            joined(&pc.expect("pc identity"));
+            let (s, phone, _) = mint("sid-phone").await;
+            assert_eq!(s, 200, "fixture: the phone mints");
+            joined(&phone.expect("phone identity"));
+            out.push(("the phone joining again beside the PC", mint("sid-phone").await));
+            // 2. ...and its first try at that never connected: it tries again.
+            out.push(("the phone's second try", mint("sid-phone").await));
+            let phone_reserved = reserved("sid-phone");
+            // CONTROL: a third device is still refused, with the old words.
+            let third = mint("sid-laptop").await;
+            // 3. One device alone, three tries that never connected.
+            state.sfu_rooms.clear();
+            state.sfu_minted.clear();
+            for n in 0..3 {
+                out.push((["one device, try 1", "one device, try 2", "one device, try 3"][n], mint("sid-solo").await));
+            }
+            let solo_reserved = reserved("sid-solo");
+            // 4. The bound per device: four of its connections LiveKit still
+            // lists, and it is refused (not as a device too many).
+            state.sfu_rooms.clear();
+            state.sfu_minted.clear();
+            let mut under_bound = Vec::new();
+            for _ in 0..crate::sfu::MAX_MINTS_PER_SESSION_ROOM {
+                let (s, id, _) = mint("sid-flood").await;
+                under_bound.push(s);
+                if let Some(id) = id {
+                    joined(&id);
+                }
+            }
+            let flood = (under_bound, mint("sid-flood").await);
+            // 5. A legacy token (no sid) is counted as before: two seats refuse.
+            state.sfu_rooms.clear();
+            state.sfu_minted.clear();
+            let (s1, _, _) = mint("").await;
+            let (s2, _, _) = mint("").await;
+            let legacy = mint("").await;
+            (out, phone_reserved, third, solo_reserved, flood, (s1, s2), legacy)
+        };
+        let (out, phone_reserved, third, solo_reserved, flood, legacy_first, legacy) =
+            crate::sfu::TEST_LIVEKIT.scope(base, run).await;
+        cleanup(&pool, &[a, b], &server).await;
+
+        for (what, (status, identity, text)) in &out {
+            assert_eq!(*status, 200, "{what}: minted, not refused as a device too many ({text})");
+            assert!(identity.is_some(), "{what}: a token");
+        }
+        assert_eq!(phone_reserved, 1, "the phone holds one unused token, its latest");
+        assert_eq!(solo_reserved, 1, "one device holds one unused token, its latest");
+        assert_eq!(third.0, axum::http::StatusCode::CONFLICT, "CONTROL: a third device is refused");
+        assert!(third.2.contains("maximum number of devices"), "with the device words: {}", third.2);
+        let (under_bound, flood) = flood;
+        assert!(under_bound.iter().all(|s| *s == 200), "one device's reconnects under its bound all mint: {under_bound:?}");
+        assert_eq!(flood.0, axum::http::StatusCode::CONFLICT, "a device's own connections are bounded");
+        assert!(flood.2.contains("still closing"), "and told so, not 'maximum number of devices': {}", flood.2);
+        assert_eq!(legacy_first, (axum::http::StatusCode::OK, axum::http::StatusCode::OK), "fixture: legacy mints");
+        assert_eq!(legacy.0, axum::http::StatusCode::CONFLICT, "a legacy token's seats still count each");
+    }
 }
 
 /// The account's own voice state, pushed to its OTHER devices - and only to

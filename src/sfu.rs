@@ -2270,6 +2270,71 @@ pub(crate) fn record_mint(state: &AppState, room: &str, user_id: i64, sid: &str,
     mints.drain(..excess);
 }
 
+/// One user's seats in a room, as [`get_sfu_token`] admits by them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct OwnSeats {
+    /// Every identity of the user's, joined or only minted.
+    total: usize,
+    /// Of those, the ones minted by the asking session: its own earlier
+    /// connections, which the new one replaces.
+    this_device: usize,
+    /// Other devices holding a seat: distinct minting sessions, and each
+    /// identity no session is recorded for (a legacy token, or one the
+    /// resync found after a restart) counted as a device of its own.
+    other_devices: usize,
+}
+
+/// Count `user_id`'s seats in `room` by device. `sid` is the asking session;
+/// an empty one (a legacy token) is no device, so every seat is another's.
+fn own_seats(state: &AppState, room: &str, u: &SfuRoomUsage, user_id: i64, sid: &str) -> OwnSeats {
+    let prefix = format!("u{user_id}#");
+    let mut minted_by: HashMap<String, String> = HashMap::new();
+    for e in state.sfu_minted.iter() {
+        let (uid, s, r) = e.key();
+        if *uid == user_id && r == room {
+            for m in e.value() {
+                minted_by.insert(m.identity.clone(), s.clone());
+            }
+        }
+    }
+    let mut seats = OwnSeats::default();
+    let mut devices: HashSet<String> = HashSet::new();
+    for id in u.participants.keys().chain(u.reservations.keys()).filter(|i| i.starts_with(&prefix)) {
+        seats.total += 1;
+        match minted_by.get(id) {
+            Some(s) if !sid.is_empty() && s == sid => seats.this_device += 1,
+            Some(s) => {
+                devices.insert(format!("sid:{s}"));
+            }
+            None => {
+                devices.insert(format!("id:{id}"));
+            }
+        }
+    }
+    seats.other_devices = devices.len();
+    seats
+}
+
+/// Forget the reservations `sid` of `user_id` holds in `room`: tokens that
+/// session minted and never joined with. Called when it asks for another, so
+/// a retry after a failed connect does not count its own dead try against it.
+/// A token dropped here that does join after all is a participant from its
+/// `participant_joined` on, as any join is.
+fn drop_own_reservations(state: &AppState, room: &str, user_id: i64, sid: &str) {
+    if sid.is_empty() {
+        return;
+    }
+    let mine: Vec<String> = match state.sfu_minted.get(&(user_id, sid.to_string(), room.to_string())) {
+        Some(mints) => mints.iter().map(|m| m.identity.clone()).collect(),
+        None => return,
+    };
+    if let Some(mut u) = state.sfu_rooms.get_mut(room) {
+        for id in &mine {
+            u.reservations.remove(id);
+        }
+    }
+}
+
 /// The identities [`evict_session_identities`] would cut: minted in `room`,
 /// by `user_id`, on one of `sids` (never an empty sid).
 fn session_identities(state: &AppState, room: &str, user_id: i64, sids: &[String]) -> Vec<String> {
@@ -2989,34 +3054,52 @@ pub async fn get_sfu_token(
     // small race between concurrent mints is acceptable for human-scale rooms —
     // the budget already carries bufferbloat headroom.
     {
-        let already_in = |u: &SfuRoomUsage, uid: i64| {
-            let prefix = format!("u{uid}#");
-            u.participants
-                .keys()
-                .chain(u.reservations.keys())
-                .filter(|i| i.starts_with(&prefix))
-                .count()
-        };
+        // This device's own tokens that never joined are abandoned: it is
+        // asking again (a failed LiveKit connect, a retry), and one device
+        // holds one LiveKit connection at a time.
+        drop_own_reservations(&state, &room, claims.sub, &claims.sid);
         let usage = state.sfu_rooms.get(&room);
-        let (occupancy, own_conns) = usage
+        let occupancy = usage.as_ref().map_or(0, |u| u.participants.len() + u.reservations.len());
+        let seats = usage
             .as_ref()
-            .map(|u| {
-                (
-                    u.participants.len() + u.reservations.len(),
-                    already_in(u, claims.sub),
-                )
-            })
-            .unwrap_or((0, 0));
-        // Hard per-user connection cap. Without this, any member holding one
-        // connection skipped the room cap for unlimited mints — each mint adds a
-        // reservation that counts toward the NODE-GLOBAL egress budget, so one
-        // low-privilege user could exhaust the whole node's SFU tier. Bound each
-        // user to MAX_OWN_CONNS (desktop + phone), enforced regardless of room
-        // state, so no single user can inflate the projection unboundedly.
-        if own_conns >= MAX_OWN_CONNS {
+            .map(|u| own_seats(state.as_ref(), &room, u, claims.sub, &claims.sid))
+            .unwrap_or_default();
+        let own_conns = seats.total;
+        // Hard per-user cap, by DEVICE (desktop + phone). Without one, any
+        // member holding one connection skipped the room cap for unlimited
+        // mints — each mint adds a reservation that counts toward the
+        // NODE-GLOBAL egress budget, so one low-privilege user could exhaust
+        // the whole node's SFU tier. It used to count LiveKit identities, and
+        // a device mints a new identity on every join: a phone that dropped
+        // and joined again while LiveKit still listed its dead session (or
+        // whose first try never connected) was refused as a third device
+        // with the desktop still in the call, and one device alone was
+        // refused after two failed tries. A device's own earlier identities
+        // are bounded per device instead (MAX_MINTS_PER_SESSION_ROOM).
+        if seats.other_devices >= MAX_OWN_CONNS {
+            tracing::info!(
+                user = claims.sub,
+                room,
+                other_devices = seats.other_devices,
+                this_device = seats.this_device,
+                "SFU mint refused: the call is open on the user's maximum number of other devices"
+            );
             return (
                 StatusCode::CONFLICT,
                 "This call is already open on your maximum number of devices",
+            )
+                .into_response();
+        }
+        if seats.this_device >= MAX_MINTS_PER_SESSION_ROOM {
+            tracing::info!(
+                user = claims.sub,
+                room,
+                this_device = seats.this_device,
+                "SFU mint refused: this device's earlier connections to the call have not closed yet"
+            );
+            return (
+                StatusCode::CONFLICT,
+                "This device's last connection to the call is still closing. Try again in a moment.",
             )
                 .into_response();
         }
